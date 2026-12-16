@@ -222,7 +222,7 @@ public final class History extends SQLiteOpenHelper {
         try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,new String[]{"id"},null,null,null,null,null)){
             while(cursor.moveToNext())ids.add(cursor.getString(0));
         }
-        ChatLinks.prune(c,ids);
+        ChatLinks.prune(c,ids);ChatLabels.prune(c,ids);
     }
     static JSONArray sequence(Context c,String pkg,String key,boolean group,int offset)throws JSONException{
         prune(c);JSONArray result=new JSONArray();int skipped=0;
@@ -253,8 +253,8 @@ public final class History extends SQLiteOpenHelper {
             default: return "Notificación observada";
         }
     }
-    static void delete(Context c,String id) { get(c).getWritableDatabase().delete(TABLE,"id=?",new String[]{id}); ChatLinks.remove(c,id); LocalEvents.changed(); }
-    static void clear(Context c) { get(c).getWritableDatabase().delete(TABLE,null,null); ChatLinks.clear(c); LocalEvents.changed(); }
+    static void delete(Context c,String id) { get(c).getWritableDatabase().delete(TABLE,"id=?",new String[]{id}); ChatLinks.remove(c,id); ChatLabels.remove(c,id); LocalEvents.changed(); }
+    static void clear(Context c) { get(c).getWritableDatabase().delete(TABLE,null,null); ChatLinks.clear(c); ChatLabels.clear(c); LocalEvents.changed(); }
     static ContentValues validate(JSONObject r) throws JSONException {
         ContentValues v=new ContentValues();
         int[] limits={36,36,255,32,512,512,4096,16};

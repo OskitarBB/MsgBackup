@@ -27,7 +27,7 @@ final class ConversationScreen {
     private int limit=60,revision;
     private boolean detail=false,closed=false;
     private final Runnable delayed=this::refresh;
-    private final String[] types={"Todos","Texto","Posibles ediciones","Avisos retirados","Imágenes","Videos","Audios","Documentos","GIFs","Stickers (WebP)","Otros archivos"};
+    private final String[] types={"Todos","Texto","Ediciones y cambios","Eliminados y retirados","Imágenes","Videos","Audios","Documentos","GIFs","Stickers (WebP)","Otros archivos"};
     ConversationScreen(MainActivity h,MediaScreen v){host=h;mediaView=v;media=new Media(h);d=new Design(h);}
     boolean isDetail(){return detail;}
     void home(){detail=false;pkg="";topic="";term="";filter="Todos";limit=60;host.showChats();}
@@ -36,7 +36,10 @@ final class ConversationScreen {
     void close(){closed=true;suspend();io.shutdownNow();}
     private void toast(String text){if(!closed)Toast.makeText(host,text,Toast.LENGTH_SHORT).show();}
     private String title(JSONObject r){String x=r.optString("topic");return x.isEmpty()?r.optString("pkg"):x;}
-    private String source(String p){if(p.equals("com.whatsapp"))return "WhatsApp";if(p.equals("com.whatsapp.w4b"))return "WhatsApp Business";return p;}
+    private String source(String p){if(p.equals("com.whatsapp"))return "WhatsApp";if(p.equals("com.whatsapp.w4b"))return "WhatsApp Business";if(p.equals("com.msgbackup.fixture"))return "Laboratorio";
+        try{return host.getPackageManager().getApplicationLabel(host.getPackageManager().getApplicationInfo(p,0)).toString();}
+        catch(Exception e){return p;}}
+    private String previewTime(long t){return date(t).equals(date(System.currentTimeMillis()))?time(t):date(t);}
     private String time(long t){return DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(t));}
     private String date(long t){return DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(t));}
     private TextView initial(String name){
@@ -71,26 +74,44 @@ final class ConversationScreen {
             EditText search=d.field("Buscar conversación",term,true);d.add(root,search,10);watch(search);
             d.section(root,"Chats");
         }else{
-            LinearLayout bar=d.row();
-            Button back=d.button("‹",false,false,v->home());back.setContentDescription("Volver a chats");bar.addView(back,d.dp(48),d.dp(48));
-            LinearLayout name=d.col();name.setPadding(d.dp(10),0,0,0);
-            name.addView(d.text(topic.isEmpty()?source(pkg):topic,20,d.ink,true));name.addView(d.text(source(pkg),12,d.muted,false));
-            bar.addView(name,new LinearLayout.LayoutParams(0,-2,1));bar.addView(initial(topic),d.dp(42),d.dp(42));
-            d.add(root,bar,10);
+            LinearLayout bar=d.row();bar.setPadding(0,d.dp(8),0,d.dp(8));
+            ImageView back=iconAction(R.drawable.mb_chevron,"Volver a chats",v->home());back.setRotation(180);
+            bar.addView(back,d.dp(48),d.dp(48));
+            bar.addView(initial(topic),d.dp(42),d.dp(42));
+            LinearLayout name=d.col();name.setPadding(d.dp(10),0,d.dp(6),0);
+            TextView header=d.text(topic.isEmpty()?source(pkg):topic,19,d.ink,true);header.setMaxLines(2);header.setEllipsize(TextUtils.TruncateAt.END);
+            name.addView(header);name.addView(d.text(source(pkg)+" · Archivo local",12,d.muted,false));
+            bar.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            ImageView searchIcon=iconAction(R.drawable.mb_search,"Buscar dentro del chat",null);bar.addView(searchIcon,d.dp(48),d.dp(48));
+            ImageView filterIcon=iconAction(R.drawable.mb_filter,"Filtrar conversación",null);bar.addView(filterIcon,d.dp(48),d.dp(48));
+            d.add(root,bar,4);
             EditText search=d.field("Buscar dentro del chat",term,true);d.add(root,search,8);watch(search);
-            Spinner spinner=d.spinner(types,Math.max(0,Arrays.asList(types).indexOf(filter)));spinner.setContentDescription("Filtrar conversación");d.add(root,spinner,8);
-            spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-                public void onNothingSelected(AdapterView<?> p){}
-                public void onItemSelected(AdapterView<?> p,View v,int pos,long id){String next=types[pos];if(!next.equals(filter)){filter=next;changed();}}
+            search.setVisibility(term.isEmpty()?View.GONE:View.VISIBLE);
+            searchIcon.setOnClickListener(v->{
+                if(search.getVisibility()==View.VISIBLE){search.setText("");search.setVisibility(View.GONE);}
+                else{search.setVisibility(View.VISIBLE);search.requestFocus();((android.view.inputmethod.InputMethodManager)host.getSystemService(Context.INPUT_METHOD_SERVICE)).showSoftInput(search,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}
             });
+            TextView activeFilter=d.text("",13,d.accent,true);d.pad(activeFilter,8);activeFilter.setBackground(d.shape(d.soft,12));
+            d.add(root,activeFilter,8);activeFilter.setVisibility(filter.equals("Todos")?View.GONE:View.VISIBLE);
+            activeFilter.setText(filter+" · Quitar filtro");
+            activeFilter.setOnClickListener(v->{filter="Todos";activeFilter.setVisibility(View.GONE);changed();});
+            filterIcon.setOnClickListener(v->new AlertDialog.Builder(host).setTitle("Filtrar este chat")
+                .setSingleChoiceItems(types,Math.max(0,Arrays.asList(types).indexOf(filter)),(dialog,n)->{
+                    filter=types[n];activeFilter.setText(filter+" · Quitar filtro");activeFilter.setVisibility(filter.equals("Todos")?View.GONE:View.VISIBLE);dialog.dismiss();changed();
+                }).setNegativeButton("Cerrar",null).show());
         }
         scroll=new ScrollView(host);scroll.setFillViewport(false);list=d.col();scroll.addView(list);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         refresh();return root;
     }
+    private ImageView iconAction(int resource,String desc,View.OnClickListener click){
+        ImageView icon=d.icon(resource,d.accent);d.pad(icon,12);icon.setBackground(d.ripple(d.bg,24));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);icon.setContentDescription(desc);icon.setFocusable(true);
+        if(click!=null)icon.setOnClickListener(click);return icon;
+    }
     private void select(JSONObject r){detail=true;pkg=r.optString("pkg");topic=r.optString("topic");term="";filter="Todos";limit=60;host.showChats();}
     private static final class Entry {
-        JSONObject r,old;boolean removed;Map<Media.Item,Boolean> files=new LinkedHashMap<>();
+        JSONObject r,old;boolean removed,confirmedEdit,confirmedDelete;Map<Media.Item,Boolean> files=new LinkedHashMap<>();
         Entry(JSONObject r){this.r=r;}
     }
     private void refresh(){
@@ -130,6 +151,7 @@ final class ConversationScreen {
                     for(Map.Entry<String,Boolean> link:ChatLinks.get(host,r.optString("id")).entrySet()){
                         Media.Item item=media.get(link.getKey());if(item!=null)e.files.put(item,link.getValue());
                     }
+                    e.confirmedEdit=ChatLabels.has(host,r.optString("id"),"edited");e.confirmedDelete=ChatLabels.has(host,r.optString("id"),"deleted");
                     same.add(e);entries.add(e);
                 }
                 entries.removeIf(e->!matches(e,f,q));
@@ -144,8 +166,8 @@ final class ConversationScreen {
         for(Media.Item m:e.files.keySet())text.append(' ').append(m.name);
         if(!text.toString().toLowerCase(Locale.ROOT).contains(q))return false;
         if(f.equals("Todos"))return true;
-        if(f.equals("Posibles ediciones"))return e.old!=null||History.UPDATE.equals(e.r.optString("kind"));
-        if(f.equals("Avisos retirados"))return e.removed||History.REMOVE.equals(e.r.optString("kind"));
+        if(f.equals("Ediciones y cambios"))return e.confirmedEdit||e.old!=null||History.UPDATE.equals(e.r.optString("kind"));
+        if(f.equals("Eliminados y retirados"))return e.confirmedDelete||e.removed||History.REMOVE.equals(e.r.optString("kind"));
         if(f.equals("Texto"))return !e.r.optString("body").isEmpty()&&e.files.isEmpty();
         for(Media.Item m:e.files.keySet()){
             if(f.equals("GIFs")&&m.mime.equals("image/gif")||f.equals("Stickers (WebP)")&&m.mime.equals("image/webp")
@@ -164,7 +186,7 @@ final class ConversationScreen {
             TextView name=d.text(title(r),17,d.ink,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);text.addView(name);
             TextView preview=d.text(r.optString("body"),14,d.muted,false);preview.setMaxLines(1);preview.setEllipsize(TextUtils.TruncateAt.END);text.addView(preview);
             text.addView(d.text(source(r.optString("pkg")),11,d.muted,false));row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
-            row.addView(d.text(time(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setFocusable(true);d.add(list,row,6);
+            row.addView(d.text(previewTime(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setFocusable(true);d.add(list,row,6);
         }scroll.post(()->{if(!closed&&scroll!=null)scroll.scrollTo(0,y);});
     }
     private void drawChat(List<Entry> entries,boolean more){
@@ -177,16 +199,26 @@ final class ConversationScreen {
             JSONObject r=e.r;String day=date(r.optLong("at"));
             if(!day.equals(last)){TextView stamp=d.text(day,12,d.muted,true);stamp.setGravity(Gravity.CENTER);d.add(list,stamp,10);last=day;}
             if(History.REMOVE.equals(r.optString("kind"))){TextView note=d.text("Aviso retirado",12,d.muted,false);note.setGravity(Gravity.CENTER);d.add(list,note,8);continue;}
-            LinearLayout bubble=d.col();d.pad(bubble,13);bubble.setBackground(d.shape(e.removed?d.dangerSoft:d.surface,18));
+            LinearLayout bubble=d.col();d.pad(bubble,13);bubble.setBackground(d.shape(e.confirmedDelete||e.removed?d.dangerSoft:e.confirmedEdit||e.old!=null?d.blueSoft:d.surface,18));
             String sender=r.optString("sender");if(!sender.isEmpty()&&!sender.equals(topic))d.add(bubble,d.text(sender,13,d.accent,true),4);
-            if(e.old!=null){d.add(bubble,d.text("Posible edición",12,d.blue,true),4);TextView before=d.text(e.old.optString("body"),15,d.muted,false);before.setPaintFlags(before.getPaintFlags()|Paint.STRIKE_THRU_TEXT_FLAG);d.add(bubble,before,5);}
-            else if(History.UPDATE.equals(r.optString("kind")))d.add(bubble,d.text("Aviso actualizado",12,d.blue,true),4);
-            if(e.removed)d.add(bubble,d.text("Aviso retirado · contenido conservado",12,d.danger,true),4);
+            if(e.old!=null){eventTitle(bubble,R.drawable.mb_edit,d.blue,e.confirmedEdit?"Mensaje Editado":"Posible mensaje editado");if(e.confirmedEdit)d.add(bubble,d.text("Confirmado por ti",11,d.muted,false),4);TextView before=d.text(e.old.optString("body"),15,d.muted,false);before.setPaintFlags(before.getPaintFlags()|Paint.STRIKE_THRU_TEXT_FLAG);d.add(bubble,before,5);}
+            else if(e.confirmedEdit){eventTitle(bubble,R.drawable.mb_edit,d.blue,"Mensaje Editado");d.add(bubble,d.text("Confirmado por ti",11,d.muted,false),4);}
+            else if(History.UPDATE.equals(r.optString("kind")))eventTitle(bubble,R.drawable.mb_edit,d.blue,"Aviso actualizado");
+            if(e.confirmedDelete){eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje Eliminado");d.add(bubble,d.text("Confirmado por ti · copia conservada",11,d.muted,false),4);}
+            else if(e.removed){eventTitle(bubble,R.drawable.mb_trash,d.danger,"Contenido conservado");d.add(bubble,d.text("Aviso retirado · eliminación no confirmada",11,d.muted,false),4);}
             if(!r.optString("body").isEmpty())d.add(bubble,d.text(r.optString("body"),16,d.ink,false),5);
             for(Map.Entry<Media.Item,Boolean> link:e.files.entrySet())addFile(bubble,link.getKey(),link.getValue());
             TextView timestamp=d.text(time(r.optLong("at")),11,d.muted,false);timestamp.setGravity(Gravity.END);bubble.addView(timestamp);
-            bubble.setOnLongClickListener(v->{new AlertDialog.Builder(host).setItems(new String[]{"Asociar copia de un archivo","Eliminar este registro local"},(dialog,n)->{
-                if(n==0)pick(r.optString("id"));else new AlertDialog.Builder(host).setMessage("¿Eliminar este registro local? Los archivos de tu biblioteca se conservan.").setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(a,b)->io.execute(()->History.delete(host,r.optString("id")))).show();
+            bubble.setOnLongClickListener(v->{new AlertDialog.Builder(host).setItems(new String[]{
+                "Asociar copia de un archivo",e.confirmedDelete?"Quitar marca de eliminado":"Confirmar que fue eliminado",
+                e.confirmedEdit?"Quitar marca de editado":"Confirmar que fue editado","Eliminar este registro local"},(dialog,n)->{
+                if(n==0)pick(r.optString("id"));
+                else if(n==1||n==2){String key=n==1?"deleted":"edited";boolean enabled=n==1?!e.confirmedDelete:!e.confirmedEdit;
+                    if(!enabled)mark(r.optString("id"),key,false);
+                    else new AlertDialog.Builder(host).setTitle(n==1?"¿Confirmas la eliminación?":"¿Confirmas la edición?")
+                        .setMessage("Marca solo si has comprobado el cambio en la conversación original. No modifica el mensaje de origen.")
+                        .setNegativeButton("Cancelar",null).setPositiveButton("Confirmar",(a,b)->mark(r.optString("id"),key,true)).show();
+                }else new AlertDialog.Builder(host).setMessage("¿Eliminar este registro local? Los archivos de tu biblioteca se conservan.").setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(a,b)->io.execute(()->History.delete(host,r.optString("id")))).show();
             }).show();return true;});
             if(e.files.isEmpty()&&r.optString("body").matches("(?is).*(foto|imagen|video|audio|sticker|documento|archivo|gif|adjunto).*")){
                 d.add(bubble,d.text("No hay copia asociada",12,d.muted,false),4);
@@ -196,11 +228,18 @@ final class ConversationScreen {
         }
         scroll.post(()->{if(!closed&&scroll!=null){if(bottom)scroll.fullScroll(View.FOCUS_DOWN);else scroll.scrollTo(0,oldY);}});
     }
+    private void mark(String id,String key,boolean on){io.execute(()->{
+        try{ChatLabels.set(host,id,key,on);}catch(Exception e){host.runOnUiThread(()->toast("No se pudo guardar la marca"));}
+    });}
+    private void eventTitle(LinearLayout bubble,int resource,int color,String title){
+        LinearLayout row=d.row();row.addView(d.icon(resource,color),d.dp(20),d.dp(20));
+        TextView label=d.text(title,15,color,true);label.setPadding(d.dp(7),0,0,0);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));d.add(bubble,row,6);
+    }
     private void addFile(LinearLayout bubble,Media.Item item,boolean manual){
         LinearLayout file=d.col();d.pad(file,8);file.setBackground(d.shape(d.soft,12));
         if(item.mime.startsWith("image/")||item.mime.startsWith("video/")){
-            ImageView picture=new ImageView(host);picture.setScaleType(ImageView.ScaleType.CENTER_INSIDE);picture.setContentDescription(item.name);
-            file.addView(picture,-1,d.dp(160));
+            ImageView picture=new ImageView(host);picture.setScaleType(ImageView.ScaleType.CENTER_INSIDE);picture.setAdjustViewBounds(true);picture.setMaxHeight(d.dp(260));picture.setBackground(d.shape(d.surface,12));picture.setClipToOutline(true);picture.setContentDescription(item.name);
+            file.addView(picture,-1,-2);picture.setMinimumHeight(d.dp(96));
             io.execute(()->{Bitmap b=mediaView.thumbnail(item,640);host.runOnUiThread(()->{if(!closed&&b!=null)picture.setImageBitmap(b);});});
         }else{
             int icon=item.mime.startsWith("video/")?R.drawable.mb_video:item.mime.startsWith("audio/")?R.drawable.mb_audio:R.drawable.mb_file;

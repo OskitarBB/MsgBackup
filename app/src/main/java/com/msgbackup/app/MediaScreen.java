@@ -41,8 +41,8 @@ public final class MediaScreen {
         this.statuses=statuses;
         Design d=new Design(activity);
         LinearLayout root=d.col();root.setPadding(dp(16),dp(4),dp(16),dp(8));
-        d.note(root,statuses?"Imágenes y videos que eliges conservar.":"Biblioteca de copias locales de tus archivos.");
-        d.add(root,d.button(statuses?"Importar imágenes o videos":"Importar archivos",true,false,v->pick(statuses)),12);
+        if(!statuses)d.note(root,"Copias locales de tus archivos.");
+        d.add(root,d.button(statuses?"+ Importar estado":"+ Importar archivos",true,false,v->pick(statuses)),12);
         EditText input=d.field("Buscar por nombre",search,true);d.add(root,input,8);
         String[] choices=statuses?Arrays.copyOf(FILTERS,4):FILTERS;
         Spinner types=d.spinner(choices,Math.max(0,Arrays.asList(choices).indexOf(filter)));
@@ -84,7 +84,7 @@ public final class MediaScreen {
                     list.setAdapter(new Rows(items));
                     empty.setVisibility(items.isEmpty()?View.VISIBLE:View.GONE);
                     empty.setText(!term.isEmpty()||!type.equals("Todos")?"Sin coincidencias.":states?
-                        "Selecciona una imagen o un video de estado que tengas permiso para guardar.":"Elige un archivo para guardar una copia local.");
+                        "Aún no hay estados guardados. Importa imágenes o videos que tengas permiso para conservar.":"Elige un archivo para guardar una copia local.");
                 });
             }catch(RuntimeException e){activity.runOnUiThread(()->toast("No se pudo leer el catálogo."));}
         });

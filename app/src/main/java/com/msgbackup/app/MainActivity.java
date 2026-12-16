@@ -59,7 +59,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         LocalEvents.add(chatChanged);CaptureService.reconnect(this);
         if (locked()) { gate(); if (!verifying) verify(); }
-        else { if(root==null || gated || page.equals("Inicio") || page.equals("Privacidad")) display(page); deliverPending(); }
+        else { if(root==null || gated || page.equals("Inicio") || page.equals("Privacidad") || page.equals("Fuentes")) display(page); deliverPending(); }
         clock.removeCallbacks(refresh);
         clock.post(refresh);
     }
@@ -114,7 +114,7 @@ public final class MainActivity extends Activity {
         LinearLayout content=column();pad(content,16);s.addView(content);return content;
     }
     void showChats(){display("Inicio");}
-    void showSettings(){display("Privacidad");}
+    void showSettings(){display("Fuentes");}
     void setCaptureStatus(TextView status){liveStatus=status;}
     private void applyScreenshotSetting(){
         if(getSharedPreferences("interface",0).getBoolean("screenshots",false))
@@ -138,9 +138,9 @@ public final class MainActivity extends Activity {
         target.addView(backupIcon,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
         target.setContentDescription("Respaldos");target.setFocusable(true);
         target.setOnClickListener(v->display("Respaldos"));
-        bar.addView(target,dp(48),dp(48));root.addView(bar);
+        bar.addView(target,dp(48),dp(48));if(!page.equals("Inicio")||!chats.isDetail())root.addView(bar);
         if(!page.equals("Inicio")){
-            TextView heading=label(page,27,ink,true);
+            TextView heading=label(page.equals("Privacidad")?"Ajustes":page.equals("Fuentes")?"Captura y privacidad":page,27,ink,true);
             heading.setPadding(dp(20),dp(4),dp(20),dp(8));root.addView(heading);
         }
         body=column();root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
@@ -148,8 +148,14 @@ public final class MainActivity extends Activity {
             case "Historial": body.addView(chats.view(),-1,-1);break;
             case "Archivos":case "Estados":body.addView(media.show(page.equals("Estados")),-1,-1);break;
             case "Respaldos":body.addView(backup.view(),-1,-1);break;
+            case "Fuentes":{
+                LinearLayout c=scroll();design.add(c,design.button("Volver a Ajustes",false,false,v->display("Privacidad")),10);
+                HistoryScreen.privacy(this,c);break;}
             case "Privacidad":{
-                LinearLayout c=scroll(); LinearLayout settings=design.col(); c.addView(settings); HistoryScreen.privacy(this,settings);
+                LinearLayout c=scroll();
+                settingsRow(c,R.drawable.mb_shield,"Captura y privacidad","Permisos, fuentes, exclusiones y retención","Fuentes");
+                settingsRow(c,R.drawable.mb_folder,"Biblioteca de archivos","Tus copias guardadas","Archivos");
+                settingsRow(c,R.drawable.mb_backup,"Respaldos","Exportar y restaurar copias cifradas","Respaldos");
                 LinearLayout features=design.card(c);design.section(features,"Preferencias de captura");
                 Switch a=new Switch(this);a.setText("Guardar adjuntos disponibles del aviso");pad(a,12);
                 a.setChecked(History.prefs(this).getBoolean("capture_media",false));features.addView(a);
@@ -160,7 +166,7 @@ public final class MainActivity extends Activity {
                 ss.setOnCheckedChangeListener((b,on)->{
                     getSharedPreferences("interface",0).edit().putBoolean("screenshots",on).apply();applyScreenshotSetting();
                 });
-                design.add(features,design.button("Biblioteca de archivos",false,false,v->display("Archivos")),8);
+
                 LinearLayout lockCard=design.card(c); design.section(lockCard,"Bloqueo de la aplicación");
                 Switch s=new Switch(this);s.setText(R.string.privacy_lock);pad(s,12);
                 s.setChecked(getSharedPreferences("interface",0).getBoolean("lock",false));lockCard.addView(s);
@@ -178,7 +184,7 @@ public final class MainActivity extends Activity {
         nav.setBackgroundColor(card);
         nav.setPadding(dp(4), dp(5), dp(4), dp(5));
 
-        root.addView(nav);
+        if(!page.equals("Inicio")||!chats.isDetail())root.addView(nav);
 
         String[] labels = {
             "Inicio", "Estados", "Privacidad"
@@ -190,7 +196,7 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < labels.length; i++) {
 
             final String destination = labels[i];
-            boolean selected = page.equals(destination);
+            boolean selected = page.equals(destination)||(destination.equals("Privacidad")&&(page.equals("Fuentes")||page.equals("Archivos")||page.equals("Respaldos")));
 
             LinearLayout tab = column();
             tab.setGravity(Gravity.CENTER);
@@ -227,8 +233,17 @@ public final class MainActivity extends Activity {
             );
         }
     }
+    private void settingsRow(LinearLayout parent,int icon,String title,String description,String dest){
+        LinearLayout row=design.row();pad(row,12);row.setBackground(design.ripple(card,16));
+        row.addView(design.badge(icon,accent,design.soft),dp(42),dp(42));
+        LinearLayout texts=design.col();texts.setPadding(dp(12),0,dp(8),0);
+        texts.addView(label(title,17,ink,true));texts.addView(label(description,13,muted,false));
+        row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));row.addView(design.icon(R.drawable.mb_chevron,muted),dp(22),dp(22));
+        row.setOnClickListener(v->display(dest));row.setFocusable(true);design.add(parent,row,8);
+    }
     @Override public void onBackPressed(){
         if(!locked()&&page.equals("Inicio")&&chats.isDetail())chats.home();
+        else if(!locked()&&(page.equals("Fuentes")||page.equals("Archivos")||page.equals("Respaldos")))display("Privacidad");
         else if(!locked()&&!page.equals("Inicio"))display("Inicio");
         else super.onBackPressed();
     }

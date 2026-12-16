@@ -161,6 +161,14 @@ public final class Checks extends Instrumentation {
             boolean listed=false;JSONArray conversations=History.chatList(c);
             for(int j=0;j<conversations.length();j++)if("Ensayo de copia local".equals(conversations.getJSONObject(j).getString("topic")))listed=true;
             check(listed,"Conversation list");
+            ChatLabels.set(c,id,"deleted",true);
+            check(ChatLabels.has(c,id,"deleted"),"User-confirmed deletion");
+            ChatLabels.set(c,id,"edited",true);
+            check(ChatLabels.has(c,id,"edited")&&ChatLabels.has(c,id,"deleted"),"Independent confirmation marks");
+            ChatLabels.set(c,id,"deleted",false);
+            check(!ChatLabels.has(c,id,"deleted")&&ChatLabels.has(c,id,"edited"),"Remove a confirmation");
+            ChatLabels.remove(c,id);
+            check(!ChatLabels.has(c,id,"edited"),"Confirmation cleanup");
             ChatLinks.remove(c,id);
             check(ChatLinks.get(c,id).isEmpty(),"Conversation link cleanup");
 
