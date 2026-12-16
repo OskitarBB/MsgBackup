@@ -38,6 +38,10 @@ public final class History extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX stream_idx ON observations(stream,at)");
         db.execSQL("CREATE INDEX time_idx ON observations(at)");
     }
+    @Override public void onOpen(SQLiteDatabase db){
+        super.onOpen(db);
+        if(!db.isReadOnly())db.execSQL("CREATE INDEX IF NOT EXISTS package_time_idx ON observations(pkg,at)");
+    }
     @Override public void onUpgrade(SQLiteDatabase db,int old,int next) {
         if(old!=1||next!=2)throw new IllegalStateException("Versión incompatible");
         String after="";
@@ -58,9 +62,13 @@ public final class History extends SQLiteOpenHelper {
         for(String field:new String[]{"topic","sender","body"})v.put(field,Vault.text(c,v.getAsString(field),"history:"+id+":"+field));
     }
     private static JSONObject row(Context c,Cursor cursor)throws JSONException{
+        return row(c,cursor,null);
+    }
+    private static JSONObject row(Context c,Cursor cursor,String topic)throws JSONException{
         JSONObject r=new JSONObject();String id=cursor.getString(0);
         for(int i=0;i<COLUMNS.length;i++){
             if(i>=8)r.put(COLUMNS[i],cursor.getLong(i));
+            else if(i==4&&topic!=null)r.put("topic",topic);
             else if(i>=4&&i<=6)r.put(COLUMNS[i],Vault.reveal(c,cursor.getString(i),"history:"+id+":"+COLUMNS[i]));
             else r.put(COLUMNS[i],cursor.getString(i));
         }
@@ -193,13 +201,17 @@ public final class History extends SQLiteOpenHelper {
         }
         return result;
     }
+    private static String visibleTopic(Context c,Cursor cursor){
+        return Vault.reveal(c,cursor.getString(4),"history:"+cursor.getString(0)+":topic");
+    }
     static JSONArray chatRows(Context c,String pkg,String topic,int limit)throws JSONException {
         prune(c);JSONArray result=new JSONArray();
         try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,"pkg=?",new String[]{pkg},null,null,"at DESC, rowid DESC")){
             while(cursor.moveToNext()){
-                JSONObject r=row(c,cursor);
-                if(!topic.equals(r.getString("topic")))continue;
-                result.put(r);if(result.length()>=limit)break;
+                if(Thread.currentThread().isInterrupted())break;
+                String decoded=visibleTopic(c,cursor);
+                if(!topic.equals(decoded))continue;
+                result.put(row(c,cursor,decoded));if(result.length()>=limit)break;
             }
         }
         return result;
@@ -208,11 +220,29 @@ public final class History extends SQLiteOpenHelper {
         prune(c);JSONArray result=new JSONArray();Set<String> seen=new HashSet<>();
         try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,"kind<>? AND kind<>?",new String[]{REMOVE,GROUP},null,null,"at DESC, rowid DESC")){
             while(cursor.moveToNext()){
-                JSONObject r=row(c,cursor);
-                if(seen.add(r.getString("pkg")+"\n"+r.getString("topic")))result.put(r);
+                if(Thread.currentThread().isInterrupted())break;
+                String decoded=visibleTopic(c,cursor);
+                if(seen.add(cursor.getString(2)+"\n"+decoded))result.put(row(c,cursor,decoded));
                 if(result.length()>=200)break;
             }
         }return result;
+    }
+    static int deleteChat(Context c,String pkg,String topic){
+        SQLiteDatabase db=get(c).getWritableDatabase();
+        ArrayList<String> ids=new ArrayList<>();
+        db.beginTransaction();
+        try{
+            try(Cursor cursor=db.query(TABLE,COLUMNS,"pkg=?",new String[]{pkg},null,null,null)){
+                while(cursor.moveToNext()){
+                    if(topic.equals(visibleTopic(c,cursor)))ids.add(cursor.getString(0));
+                }
+            }
+            for(String id:ids)db.delete(TABLE,"id=?",new String[]{id});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        for(String id:ids){ChatLinks.remove(c,id);ChatLabels.remove(c,id);}
+        LocalEvents.changed();
+        return ids.size();
     }
     static boolean contains(Context c,String id){
         try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,new String[]{"id"},"id=?",new String[]{id},null,null,null)){return cursor.moveToFirst();}

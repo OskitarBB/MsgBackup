@@ -59,7 +59,11 @@ public final class MainActivity extends Activity {
         super.onResume();
         LocalEvents.add(chatChanged);CaptureService.reconnect(this);
         if (locked()) { gate(); if (!verifying) verify(); }
-        else { if(root==null || gated || page.equals("Inicio") || page.equals("Privacidad") || page.equals("Fuentes")) display(page); deliverPending(); }
+        else {
+            if(root==null || gated || page.equals("Privacidad") || page.equals("Fuentes"))display(page);
+            else if(page.equals("Inicio"))chats.changed();
+            deliverPending();
+        }
         clock.removeCallbacks(refresh);
         clock.post(refresh);
     }
@@ -113,7 +117,15 @@ public final class MainActivity extends Activity {
         ScrollView s=new ScrollView(this);body.addView(s,-1,-1);
         LinearLayout content=column();pad(content,16);s.addView(content);return content;
     }
-    void showChats(){display("Inicio");}
+    void showChats(){
+        boolean entering=chats.isDetail();
+        display("Inicio");
+        if(root!=null){
+            root.setTranslationX(dp(entering?22:-22));root.setAlpha(.92f);
+            root.animate().translationX(0).alpha(1f).setDuration(180)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
+    }
     void showSettings(){display("Fuentes");}
     void setCaptureStatus(TextView status){liveStatus=status;}
     private void applyScreenshotSetting(){
@@ -124,8 +136,10 @@ public final class MainActivity extends Activity {
     private void display(String dest){
         if(locked() || isFinishing())return;
         if (!page.equals("Respaldos") && dest.equals("Respaldos")) backup.invalidateInventory();
+        boolean transition=root!=null&&!gated&&!page.equals(dest);
         chats.suspend();page=dest; liveStatus=null; gated=false;
         root=column();root.setBackgroundColor(paper);setContentView(root);
+        if(transition){root.setAlpha(.93f);root.animate().alpha(1f).setDuration(160).start();}
         LinearLayout bar=design.row();
         bar.setPadding(dp(18),dp(10),dp(18),dp(10));
         bar.addView(design.badge(R.drawable.mb_archive,accent,design.soft),dp(42),dp(42));
@@ -154,12 +168,18 @@ public final class MainActivity extends Activity {
             case "Privacidad":{
                 LinearLayout c=scroll();
                 settingsRow(c,R.drawable.mb_shield,"Captura y privacidad","Permisos, fuentes, exclusiones y retención","Fuentes");
+                if(Build.VERSION.SDK_INT>=28&&getSystemService(ActivityManager.class).isBackgroundRestricted())
+                    design.note(c,"Android ha restringido la actividad en segundo plano.");
+                design.add(c,design.button("Ajustes de batería y actividad",false,false,v->{
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:"+getPackageName())));
+                }),8);
                 settingsRow(c,R.drawable.mb_folder,"Biblioteca de archivos","Tus copias guardadas","Archivos");
                 settingsRow(c,R.drawable.mb_backup,"Respaldos","Exportar y restaurar copias cifradas","Respaldos");
                 LinearLayout features=design.card(c);design.section(features,"Preferencias de captura");
-                Switch a=new Switch(this);a.setText("Guardar adjuntos disponibles del aviso");pad(a,12);
+                Switch a=new Switch(this);a.setText("Guardar adjuntos y vistas previas disponibles");pad(a,12);
                 a.setChecked(History.prefs(this).getBoolean("capture_media",false));features.addView(a);
-                design.note(features,"Solo adjuntos que la fuente autorizada publica con permiso de lectura. No se accede a carpetas privadas.");
+                design.note(features,"Solo archivos y vistas previas publicados por la fuente autorizada. No se accede a carpetas privadas.");
                 a.setOnCheckedChangeListener((b,on)->History.prefs(this).edit().putBoolean("capture_media",on).apply());
                 Switch ss=new Switch(this);ss.setText("Permitir capturas de pantalla");pad(ss,12);
                 ss.setChecked(getSharedPreferences("interface",0).getBoolean("screenshots",false));features.addView(ss);

@@ -4,6 +4,9 @@ import android.app.*;
 import android.content.*;
 import android.os.*;
 import android.net.Uri;
+import android.graphics.Bitmap;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import android.content.pm.ProviderInfo;
 import android.service.notification.*;
 import java.security.MessageDigest;
@@ -126,6 +129,28 @@ public final class CaptureService extends NotificationListenerService implements
             }
         }catch(Exception ignored){/* An unavailable attachment remains only an observation. */}
     }
+    // BigPictureStyle can publish a visible bitmap even without a readable file URI.
+    // This is explicitly a preview, never a claim that the original file was recovered.
+    private void capturePreview(Bundle extras,String pkg,String topic,String sender,String id){
+        if(id==null||!History.prefs(this).getBoolean("capture_media",false)||
+            !History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
+        try{
+            Object value=extras.getParcelable(Notification.EXTRA_PICTURE);
+            if(!(value instanceof Bitmap))return;
+            Bitmap picture=(Bitmap)value;
+            if(picture.getWidth()<1||picture.getHeight()<1)return;
+            float factor=Math.min(1f,1024f/Math.max(picture.getWidth(),picture.getHeight()));
+            Bitmap scaled=factor<1f?Bitmap.createScaledBitmap(picture,Math.max(1,Math.round(picture.getWidth()*factor)),
+                Math.max(1,Math.round(picture.getHeight()*factor)),true):picture;
+            ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+            if(!scaled.compress(Bitmap.CompressFormat.PNG,100,bytes)||bytes.size()>8*1024*1024)return;
+            if(!History.captureAllowed(this,pkg)||!History.prefs(this).getBoolean("capture_media",false)||!History.contains(this,id))return;
+            String hash=new Media(this).importStream(new ByteArrayInputStream(bytes.toByteArray()),
+                "Vista previa del aviso.png","image/png",false,System.currentTimeMillis(),false);
+            if(History.captureAllowed(this,pkg)&&History.prefs(this).getBoolean("capture_media",false)&&History.contains(this,id))
+                ChatLinks.add(this,id,hash,false);
+        }catch(Exception ignored){ /* No preview accessible. */ }
+    }
     private void record(StatusBarNotification sbn,boolean remove) {
         String key=sbn.getKey(), pkg=sbn.getPackageName(), source=Integer.toString(sbn.getId());
         Stream s=streams.get(key);
@@ -173,7 +198,9 @@ public final class CaptureService extends NotificationListenerService implements
                 boolean fresh=current.add(signature) && !s.seen.contains(signature);
                 if(fresh) {
                     String id=History.observe(this,s.id,pkg,source,topic,sender,text,History.MESSAGE,time,false);
-                    if(id!=null){s.written=true;captureAttachment(pkg,topic,sender,id,attachment,mime);}
+                    if(id!=null){s.written=true;captureAttachment(pkg,topic,sender,id,attachment,mime);
+                        if(items.length==1&&attachment==null)capturePreview(b,pkg,topic,sender,id);
+                    }
                 }
             }
             s.seen.clear(); s.seen.addAll(current);
@@ -182,7 +209,8 @@ public final class CaptureService extends NotificationListenerService implements
         String signature=digest(topic,body,String.valueOf(summary));
         if(signature.equals(s.previous)) return;
         String kind=summary?History.GROUP:(s.written?History.UPDATE:History.POST);
-        History.observe(this,s.id,pkg,source,topic,"",body,kind,0,s.written);
-        s.previous=signature; s.written=true;
+        String id=History.observe(this,s.id,pkg,source,topic,"",body,kind,0,s.written);
+        if(id!=null&&!summary)capturePreview(b,pkg,topic,"",id);
+        s.previous=signature; s.written=id!=null||s.written;
     }
 }

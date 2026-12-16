@@ -172,6 +172,19 @@ public final class Checks extends Instrumentation {
             ChatLinks.remove(c,id);
             check(ChatLinks.get(c,id).isEmpty(),"Conversation link cleanup");
 
+            String temporaryId=UUID.randomUUID().toString(), neighborId=UUID.randomUUID().toString();
+            String isolatedTopic="Ensayo aislado "+UUID.randomUUID().toString().replaceAll("[0-9-]","x");
+            try{
+                JSONObject temporary=new JSONObject(record.toString()).put("id",temporaryId).put("topic",isolatedTopic);
+                JSONObject neighbor=new JSONObject(record.toString()).put("id",neighborId).put("topic",isolatedTopic+" vecino");
+                History.restoreRows(c,new JSONArray().put(temporary).put(neighbor));
+                ChatLinks.add(c,temporaryId,hash,true);
+                check(History.deleteChat(c,"com.msgbackup.fixture",isolatedTopic)==1&&!History.contains(c,temporaryId),
+                    "Delete selected conversation");
+                check(History.contains(c,neighborId)&&History.contains(c,id),"Other conversations retained");
+                check(ChatLinks.get(c,temporaryId).isEmpty()&&media.get(hash)!=null,"Chat links removed; library retained");
+            }finally{History.delete(c,temporaryId);History.delete(c,neighborId);}
+
             String repeated = media.importStream(
                 new ByteArrayInputStream(data),
                 "QA-document.txt",

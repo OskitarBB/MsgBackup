@@ -20,20 +20,30 @@ final class ConversationScreen {
     private final Media media;
     private final Design d;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private final ExecutorService queries=Executors.newSingleThreadExecutor();
+    private Future<?> pendingQuery;
+    private final ThreadPoolExecutor images=new ThreadPoolExecutor(1,1,0L,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(32),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final android.util.LruCache<String,Bitmap> thumbs=new android.util.LruCache<String,Bitmap>(4096){
+        @Override protected int sizeOf(String key,Bitmap b){return Math.max(1,b.getByteCount()/1024);}
+    };
     private final Handler main=new Handler(Looper.getMainLooper());
     private LinearLayout list;
     private ScrollView scroll;
     private String pkg="",topic="",term="",filter="Todos",pendingId;
-    private int limit=60,revision;
+    private int limit=40,revision;
     private boolean detail=false,closed=false;
     private final Runnable delayed=this::refresh;
     private final String[] types={"Todos","Texto","Ediciones y cambios","Eliminados y retirados","Imágenes","Videos","Audios","Documentos","GIFs","Stickers (WebP)","Otros archivos"};
     ConversationScreen(MainActivity h,MediaScreen v){host=h;mediaView=v;media=new Media(h);d=new Design(h);}
     boolean isDetail(){return detail;}
-    void home(){detail=false;pkg="";topic="";term="";filter="Todos";limit=60;host.showChats();}
+    void home(){detail=false;pkg="";topic="";term="";filter="Todos";limit=40;host.showChats();}
     void changed(){main.removeCallbacks(delayed);main.postDelayed(delayed,180);}
-    void suspend(){main.removeCallbacks(delayed);list=null;revision++;}
-    void close(){closed=true;suspend();io.shutdownNow();}
+    void suspend(){main.removeCallbacks(delayed);list=null;revision++;
+        if(pendingQuery!=null)pendingQuery.cancel(true);
+        images.getQueue().clear();thumbs.evictAll();
+    }
+    void close(){closed=true;suspend();queries.shutdownNow();images.shutdownNow();io.shutdownNow();}
     private void toast(String text){if(!closed)Toast.makeText(host,text,Toast.LENGTH_SHORT).show();}
     private String title(JSONObject r){String x=r.optString("topic");return x.isEmpty()?r.optString("pkg"):x;}
     private String source(String p){if(p.equals("com.whatsapp"))return "WhatsApp";if(p.equals("com.whatsapp.w4b"))return "WhatsApp Business";if(p.equals("com.msgbackup.fixture"))return "Laboratorio";
@@ -102,6 +112,7 @@ final class ConversationScreen {
         }
         scroll=new ScrollView(host);scroll.setFillViewport(false);list=d.col();scroll.addView(list);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        d.empty(list,"Cargando…","Consultando tu archivo local.");
         refresh();return root;
     }
     private ImageView iconAction(int resource,String desc,View.OnClickListener click){
@@ -109,15 +120,18 @@ final class ConversationScreen {
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);icon.setContentDescription(desc);icon.setFocusable(true);
         if(click!=null)icon.setOnClickListener(click);return icon;
     }
-    private void select(JSONObject r){detail=true;pkg=r.optString("pkg");topic=r.optString("topic");term="";filter="Todos";limit=60;host.showChats();}
+    private void select(JSONObject r){detail=true;pkg=r.optString("pkg");topic=r.optString("topic");term="";filter="Todos";limit=40;host.showChats();}
     private static final class Entry {
-        JSONObject r,old;boolean removed,confirmedEdit,confirmedDelete;Map<Media.Item,Boolean> files=new LinkedHashMap<>();
+        JSONObject r;final List<JSONObject> older=new ArrayList<>();
+        boolean removed,confirmedEdit,confirmedDelete;
+        Map<Media.Item,Boolean> files=new LinkedHashMap<>();
         Entry(JSONObject r){this.r=r;}
     }
     private void refresh(){
         if(closed||list==null)return;
         int token=++revision;boolean chat=detail;String p=pkg,t=topic,q=term.toLowerCase(Locale.ROOT),f=filter;int max=limit;
-        io.execute(()->{
+        if(pendingQuery!=null)pendingQuery.cancel(true);
+        pendingQuery=queries.submit(()->{
             try{
                 if(!chat){
                     JSONArray rows=History.chatList(host);List<JSONObject> data=new ArrayList<>();
@@ -127,7 +141,10 @@ final class ConversationScreen {
                 }
                 JSONArray rows=History.chatRows(host,p,t,max+1);boolean more=rows.length()>max;
                 List<Entry> entries=new ArrayList<>();Map<String,List<Entry>> streams=new HashMap<>();
+                Map<String,Entry> identities=new HashMap<>();
+                Map<String,Media.Item> loadedMedia=new HashMap<>();
                 for(int i=Math.min(rows.length(),max)-1;i>=0;i--){
+                    if(Thread.currentThread().isInterrupted())return;
                     JSONObject r=rows.getJSONObject(i);String kind=r.optString("kind"),stream=r.optString("stream");
                     if(History.GROUP.equals(kind))continue;
                     List<Entry> same=streams.computeIfAbsent(stream,k->new ArrayList<>());
@@ -137,22 +154,26 @@ final class ConversationScreen {
                         continue;
                     }
                     Entry e=new Entry(r);
-                    // A same-stream, same-sender, same nonzero timestamp change is only a candidate.
-                    if(!same.isEmpty()){
-                        Entry prior=same.get(same.size()-1);
-                        long sent=r.optLong("sent");
-                        if(sent>0&&sent==prior.r.optLong("sent")&&r.optString("sender").equals(prior.r.optString("sender"))
-                           &&!r.optString("body").equals(prior.r.optString("body"))&&History.MESSAGE.equals(kind)){
-                            e.old=prior.old==null?prior.r:prior.old;
-                            e.files.putAll(prior.files);
-                            entries.remove(prior);same.remove(same.size()-1);
-                        }
+                    // Correlation is a candidate, not proof of a remote edit.
+                    long sent=r.optLong("sent");String identity=stream+"\n"+sent+"\n"+r.optString("sender");
+                    Entry prior=sent>0&&History.MESSAGE.equals(kind)?identities.get(identity):null;
+                    if(prior!=null&&!prior.removed&&!r.optString("body").equals(prior.r.optString("body"))){
+                        e.older.addAll(prior.older);e.older.add(prior.r);
+                        e.files.putAll(prior.files);e.confirmedEdit=prior.confirmedEdit;e.confirmedDelete=prior.confirmedDelete;
+                        int position=entries.indexOf(prior);
+                        if(position>=0)entries.set(position,e);
+                        same.remove(prior);
                     }
                     for(Map.Entry<String,Boolean> link:ChatLinks.get(host,r.optString("id")).entrySet()){
-                        Media.Item item=media.get(link.getKey());if(item!=null)e.files.put(item,link.getValue());
+                        String hash=link.getKey();
+                        if(!loadedMedia.containsKey(hash))loadedMedia.put(hash,media.get(hash));
+                        Media.Item item=loadedMedia.get(hash);if(item!=null)e.files.merge(item,link.getValue(),(a,b)->a&&b);
                     }
-                    e.confirmedEdit=ChatLabels.has(host,r.optString("id"),"edited");e.confirmedDelete=ChatLabels.has(host,r.optString("id"),"deleted");
-                    same.add(e);entries.add(e);
+                    e.confirmedEdit|=ChatLabels.has(host,r.optString("id"),"edited");
+                    e.confirmedDelete|=ChatLabels.has(host,r.optString("id"),"deleted");
+                    if(sent>0&&History.MESSAGE.equals(kind))identities.put(identity,e);
+                    same.add(e);if(!entries.contains(e))entries.add(e);
+
                 }
                 entries.removeIf(e->!matches(e,f,q));
                 host.runOnUiThread(()->{if(valid(token))drawChat(entries,more);});
@@ -162,11 +183,11 @@ final class ConversationScreen {
     private boolean valid(int t){return !closed&&list!=null&&t==revision&&!host.isDestroyed();}
     private boolean matches(Entry e,String f,String q){
         StringBuilder text=new StringBuilder(e.r.optString("body")).append(' ').append(e.r.optString("sender"));
-        if(e.old!=null)text.append(' ').append(e.old.optString("body"));
+        for(JSONObject previous:e.older)text.append(' ').append(previous.optString("body"));
         for(Media.Item m:e.files.keySet())text.append(' ').append(m.name);
         if(!text.toString().toLowerCase(Locale.ROOT).contains(q))return false;
         if(f.equals("Todos"))return true;
-        if(f.equals("Ediciones y cambios"))return e.confirmedEdit||e.old!=null||History.UPDATE.equals(e.r.optString("kind"));
+        if(f.equals("Ediciones y cambios"))return e.confirmedEdit||!e.older.isEmpty()||History.UPDATE.equals(e.r.optString("kind"));
         if(f.equals("Eliminados y retirados"))return e.confirmedDelete||e.removed||History.REMOVE.equals(e.r.optString("kind"));
         if(f.equals("Texto"))return !e.r.optString("body").isEmpty()&&e.files.isEmpty();
         for(Media.Item m:e.files.keySet()){
@@ -186,51 +207,63 @@ final class ConversationScreen {
             TextView name=d.text(title(r),17,d.ink,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);text.addView(name);
             TextView preview=d.text(r.optString("body"),14,d.muted,false);preview.setMaxLines(1);preview.setEllipsize(TextUtils.TruncateAt.END);text.addView(preview);
             text.addView(d.text(source(r.optString("pkg")),11,d.muted,false));row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
-            row.addView(d.text(previewTime(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setFocusable(true);d.add(list,row,6);
+            row.addView(d.text(previewTime(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setOnLongClickListener(v->{deleteChat(r);return true;});row.setFocusable(true);d.add(list,row,6);
         }scroll.post(()->{if(!closed&&scroll!=null)scroll.scrollTo(0,y);});
+    }
+    private void deleteChat(JSONObject r){
+        new AlertDialog.Builder(host).setTitle("Eliminar chat")
+            .setMessage("¿Eliminar la copia local de "+title(r)+"? Los archivos de la biblioteca y los mensajes de origen no se modifican.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(a,b)->io.execute(()->{
+                try{History.deleteChat(host,r.optString("pkg"),r.optString("topic"));
+                    host.runOnUiThread(()->{toast("Chat eliminado de MsgBackup");changed();});}
+                catch(Exception error){host.runOnUiThread(()->toast("No se pudo eliminar el chat"));}
+            })).show();
     }
     private void drawChat(List<Entry> entries,boolean more){
         int oldY=scroll.getScrollY(), oldH=list.getHeight();boolean bottom=oldH==0||oldY+scroll.getHeight()>=oldH-d.dp(100);
-        list.removeAllViews();
-        if(more)d.add(list,d.button("Cargar mensajes anteriores",false,false,v->{limit=Math.min(limit+60,600);changed();}),8);
+        images.getQueue().clear();list.removeAllViews();
+        if(more)d.add(list,d.button("Cargar mensajes anteriores",false,false,v->{limit=Math.min(limit+40,600);changed();}),8);
         if(entries.isEmpty())d.empty(list,"Sin coincidencias","Prueba otro filtro o busca un texto diferente.");
         String last="";
         for(Entry e:entries){
             JSONObject r=e.r;String day=date(r.optLong("at"));
             if(!day.equals(last)){TextView stamp=d.text(day,12,d.muted,true);stamp.setGravity(Gravity.CENTER);d.add(list,stamp,10);last=day;}
-            if(History.REMOVE.equals(r.optString("kind"))){TextView note=d.text("Aviso retirado",12,d.muted,false);note.setGravity(Gravity.CENTER);d.add(list,note,8);continue;}
-            LinearLayout bubble=d.col();d.pad(bubble,13);bubble.setBackground(d.shape(e.confirmedDelete||e.removed?d.dangerSoft:e.confirmedEdit||e.old!=null?d.blueSoft:d.surface,18));
+            if(History.REMOVE.equals(r.optString("kind"))){TextView note=d.text("Notificación retirada · eliminación no confirmada",12,d.muted,false);note.setGravity(Gravity.CENTER);d.add(list,note,8);continue;}
+            LinearLayout bubble=d.col();d.pad(bubble,13);bubble.setBackground(d.shape(e.confirmedDelete||e.removed?d.dangerSoft:e.confirmedEdit||!e.older.isEmpty()?d.blueSoft:d.surface,18));
             String sender=r.optString("sender");if(!sender.isEmpty()&&!sender.equals(topic))d.add(bubble,d.text(sender,13,d.accent,true),4);
-            if(e.old!=null){eventTitle(bubble,R.drawable.mb_edit,d.blue,e.confirmedEdit?"Mensaje Editado":"Posible mensaje editado");if(e.confirmedEdit)d.add(bubble,d.text("Confirmado por ti",11,d.muted,false),4);TextView before=d.text(e.old.optString("body"),15,d.muted,false);before.setPaintFlags(before.getPaintFlags()|Paint.STRIKE_THRU_TEXT_FLAG);d.add(bubble,before,5);}
-            else if(e.confirmedEdit){eventTitle(bubble,R.drawable.mb_edit,d.blue,"Mensaje Editado");d.add(bubble,d.text("Confirmado por ti",11,d.muted,false),4);}
+            if(!e.older.isEmpty()){
+                eventTitle(bubble,R.drawable.mb_edit,d.blue,e.confirmedEdit?"Mensaje Editado":"Posible mensaje editado");
+                for(int j=0;j<e.older.size();j++){
+                    JSONObject previous=e.older.get(j);
+                    d.add(bubble,d.text("Versión "+(j+1)+" · "+time(previous.optLong("at")),11,d.muted,false),2);
+                    TextView before=d.text(previous.optString("body"),15,d.muted,false);
+                    before.setPaintFlags(before.getPaintFlags()|Paint.STRIKE_THRU_TEXT_FLAG);d.add(bubble,before,5);
+                }
+                d.add(bubble,d.text("Versión más reciente",11,d.blue,true),3);
+            }else if(e.confirmedEdit)eventTitle(bubble,R.drawable.mb_edit,d.blue,"Mensaje Editado");
             else if(History.UPDATE.equals(r.optString("kind")))eventTitle(bubble,R.drawable.mb_edit,d.blue,"Aviso actualizado");
-            if(e.confirmedDelete){eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje Eliminado");d.add(bubble,d.text("Confirmado por ti · copia conservada",11,d.muted,false),4);}
-            else if(e.removed){eventTitle(bubble,R.drawable.mb_trash,d.danger,"Contenido conservado");d.add(bubble,d.text("Aviso retirado · eliminación no confirmada",11,d.muted,false),4);}
+            if(e.confirmedDelete)eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje Eliminado");
+            else if(e.removed){eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje conservado");d.add(bubble,d.text("El aviso desapareció; no confirma una eliminación",11,d.muted,false),4);}
             if(!r.optString("body").isEmpty())d.add(bubble,d.text(r.optString("body"),16,d.ink,false),5);
             for(Map.Entry<Media.Item,Boolean> link:e.files.entrySet())addFile(bubble,link.getKey(),link.getValue());
             TextView timestamp=d.text(time(r.optLong("at")),11,d.muted,false);timestamp.setGravity(Gravity.END);bubble.addView(timestamp);
-            bubble.setOnLongClickListener(v->{new AlertDialog.Builder(host).setItems(new String[]{
-                "Asociar copia de un archivo",e.confirmedDelete?"Quitar marca de eliminado":"Confirmar que fue eliminado",
-                e.confirmedEdit?"Quitar marca de editado":"Confirmar que fue editado","Eliminar este registro local"},(dialog,n)->{
-                if(n==0)pick(r.optString("id"));
-                else if(n==1||n==2){String key=n==1?"deleted":"edited";boolean enabled=n==1?!e.confirmedDelete:!e.confirmedEdit;
-                    if(!enabled)mark(r.optString("id"),key,false);
-                    else new AlertDialog.Builder(host).setTitle(n==1?"¿Confirmas la eliminación?":"¿Confirmas la edición?")
-                        .setMessage("Marca solo si has comprobado el cambio en la conversación original. No modifica el mensaje de origen.")
-                        .setNegativeButton("Cancelar",null).setPositiveButton("Confirmar",(a,b)->mark(r.optString("id"),key,true)).show();
-                }else new AlertDialog.Builder(host).setMessage("¿Eliminar este registro local? Los archivos de tu biblioteca se conservan.").setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(a,b)->io.execute(()->History.delete(host,r.optString("id")))).show();
-            }).show();return true;});
+            bubble.setOnLongClickListener(v->{
+                new AlertDialog.Builder(host).setItems(new String[]{"Asociar copia de un archivo","Eliminar esta copia local"},(dialog,n)->{
+                    if(n==0)pick(r.optString("id"));
+                    else new AlertDialog.Builder(host).setMessage("¿Eliminar las versiones locales de este registro? Los archivos de la biblioteca se conservan.")
+                        .setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(a,b)->io.execute(()->{
+                            try{for(JSONObject previous:e.older)History.delete(host,previous.optString("id"));History.delete(host,r.optString("id"));}
+                            catch(Exception ex){host.runOnUiThread(()->toast("No se pudo eliminar la copia"));}
+                        })).show();
+                }).show();return true;});
             if(e.files.isEmpty()&&r.optString("body").matches("(?is).*(foto|imagen|video|audio|sticker|documento|archivo|gif|adjunto).*")){
-                d.add(bubble,d.text("No hay copia asociada",12,d.muted,false),4);
+                d.add(bubble,d.text("El aviso no incluye un archivo disponible",12,d.muted,false),4);
                 d.add(bubble,d.button("Asociar archivo",false,false,v->pick(r.optString("id"))),2);
             }
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,0,d.dp(24),d.dp(10));list.addView(bubble,lp);
         }
         scroll.post(()->{if(!closed&&scroll!=null){if(bottom)scroll.fullScroll(View.FOCUS_DOWN);else scroll.scrollTo(0,oldY);}});
     }
-    private void mark(String id,String key,boolean on){io.execute(()->{
-        try{ChatLabels.set(host,id,key,on);}catch(Exception e){host.runOnUiThread(()->toast("No se pudo guardar la marca"));}
-    });}
     private void eventTitle(LinearLayout bubble,int resource,int color,String title){
         LinearLayout row=d.row();row.addView(d.icon(resource,color),d.dp(20),d.dp(20));
         TextView label=d.text(title,15,color,true);label.setPadding(d.dp(7),0,0,0);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));d.add(bubble,row,6);
@@ -240,12 +273,19 @@ final class ConversationScreen {
         if(item.mime.startsWith("image/")||item.mime.startsWith("video/")){
             ImageView picture=new ImageView(host);picture.setScaleType(ImageView.ScaleType.CENTER_INSIDE);picture.setAdjustViewBounds(true);picture.setMaxHeight(d.dp(260));picture.setBackground(d.shape(d.surface,12));picture.setClipToOutline(true);picture.setContentDescription(item.name);
             file.addView(picture,-1,-2);picture.setMinimumHeight(d.dp(96));
-            io.execute(()->{Bitmap b=mediaView.thumbnail(item,640);host.runOnUiThread(()->{if(!closed&&b!=null)picture.setImageBitmap(b);});});
+            Bitmap ready=thumbs.get(item.hash);
+            if(ready!=null)picture.setImageBitmap(ready);
+            else{
+                final int token=revision;
+                images.execute(()->{Bitmap b=mediaView.thumbnail(item,480);
+                    if(b!=null)host.runOnUiThread(()->{if(valid(token)){thumbs.put(item.hash,b);picture.setImageBitmap(b);}});
+                });
+            }
         }else{
             int icon=item.mime.startsWith("video/")?R.drawable.mb_video:item.mime.startsWith("audio/")?R.drawable.mb_audio:R.drawable.mb_file;
             file.addView(d.badge(icon,d.accent,d.surface),d.dp(42),d.dp(42));
         }
-        file.addView(d.text(item.name,14,d.ink,true));file.addView(d.text(manual?"Copia asociada por ti":"Adjunto del aviso guardado",12,d.muted,false));
+        file.addView(d.text(item.name,14,d.ink,true));file.addView(d.text(manual?"Copia asociada por ti":item.name.equals("Vista previa del aviso.png")?"Vista previa · no es el archivo original":"Adjunto del aviso guardado",12,d.muted,false));
         file.setOnClickListener(v->mediaView.open(item));file.setFocusable(true);d.add(bubble,file,8);
     }
     private void pick(String id){
