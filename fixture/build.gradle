@@ -1,0 +1,6 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.msgbackup.fixture'
+    compileSdk 34
+    defaultConfig { applicationId 'com.msgbackup.fixture'; minSdk 26; targetSdk 34 }
+}

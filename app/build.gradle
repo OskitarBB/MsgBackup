@@ -1,0 +1,24 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.msgbackup.app'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.msgbackup.app'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+        testInstrumentationRunner 'com.msgbackup.app.Checks'
+    }
+    signingConfigs {
+        dedicated {
+            storeFile rootProject.file('.signing/msgbackup.p12')
+            storePassword System.getenv('MSGBACKUP_SIGN')
+            keyAlias 'msgbackup'
+            keyPassword System.getenv('MSGBACKUP_SIGN')
+        }
+    }
+    buildTypes {
+        release { if (System.getenv('MSGBACKUP_SIGN')) signingConfig signingConfigs.dedicated }
+    }
+}
