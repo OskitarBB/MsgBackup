@@ -32,7 +32,7 @@ public final class MediaScreen {
     private int generation;
     public MediaScreen(Activity activity){this.activity=activity;media=new Media(activity);}
     private int dp(int n){return (int)(activity.getResources().getDisplayMetrics().density*n+0.5f);}
-    private LinearLayout column(){LinearLayout l=new LinearLayout(activity);l.setOrientation(1);return l;}
+    private LinearLayout column(){LinearLayout l=new LinearLayout(activity);l.setOrientation(LinearLayout.VERTICAL);return l;}
     private TextView label(String text,int size){TextView t=new TextView(activity);t.setTextSize(size);t.setText(text);return t;}
     private void toast(String text){if(!closed) Toast.makeText(activity,text,Toast.LENGTH_LONG).show();}
     public View show(boolean statuses) {
@@ -156,13 +156,13 @@ public final class MediaScreen {
         }
         if(i.mime.startsWith("video/")||i.mime.startsWith("audio/")){
             LinearLayout box=column();VideoView video=new VideoView(activity);box.addView(video,-1,dp(i.mime.startsWith("video/")?240:54));
-            Button toggle=new Button(activity);toggle.setText("Pausar");box.addView(toggle);
+            Button toggle=new Button(activity);toggle.setText(R.string.media_pause);box.addView(toggle);
             AlertDialog dlg=new AlertDialog.Builder(activity).setTitle(i.name).setView(box)
                 .setNegativeButton("Cerrar",null).setNeutralButton("Abrir con…",(d,n)->external(i,false)).create();
             dlg.setOnDismissListener(d->video.stopPlayback()); dlg.show();
             video.setOnErrorListener((mp,w,x)->{toast("Formato no compatible con el reproductor del dispositivo.");toggle.setEnabled(false);return true;});
-            video.setOnCompletionListener(mp->toggle.setText("Reproducir"));
-            toggle.setOnClickListener(v->{if(video.isPlaying()){video.pause();toggle.setText("Reproducir");}else{video.start();toggle.setText("Pausar");}});
+            video.setOnCompletionListener(mp->toggle.setText(R.string.media_play));
+            toggle.setOnClickListener(v->{if(video.isPlaying()){video.pause();toggle.setText(R.string.media_play);}else{video.start();toggle.setText(R.string.media_pause);}});
             video.setVideoURI(MediaProvider.uri(activity,i.hash));video.start();return;
         }
         external(i,false);

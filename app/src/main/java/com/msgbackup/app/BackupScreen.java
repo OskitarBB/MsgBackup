@@ -40,6 +40,8 @@ final class BackupScreen {
         l.addView(b);
         return b;
     }
+    void invalidateInventory() { if (!busy) loaded = false; }
+
     View view() {
         ScrollView scroll = new ScrollView(host);
         LinearLayout list = new LinearLayout(host);
@@ -56,14 +58,14 @@ final class BackupScreen {
         restore = action(list, "Abrir una copia", () -> document(false));
         status = text(list, "", 15);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        if (!busy) refresh("Selecciona registros o archivos para exportar.");
+        if (!busy && !loaded) refresh("Selecciona registros o archivos para exportar.");
         update();
         return scroll;
     }
     private void refresh(String msg) {
         loaded = false;
         busy = true;
-        status.setText("Leyendo el inventario…");
+        status.setText(R.string.backup_loading);
         update();
         IO.execute(() -> {
             try {
@@ -82,8 +84,8 @@ final class BackupScreen {
     private void finish(String msg) { busy = false; status.setText(msg); update(); }
     private static int count(boolean[] checked) { int n = 0; for (boolean b : checked) if (b) n++; return n; }
     private void update() {
-        historyButton.setText("Elegir registros · " + count(records));
-        mediaButton.setText("Elegir archivos · " + count(media));
+        historyButton.setText(host.getString(R.string.backup_select_records, count(records)));
+        mediaButton.setText(host.getString(R.string.backup_select_files, count(media)));
         historyButton.setEnabled(loaded && !busy && history.length() > 0);
         mediaButton.setEnabled(loaded && !busy && files.length() > 0);
         export.setEnabled(!busy && (count(records) + count(media) > 0));

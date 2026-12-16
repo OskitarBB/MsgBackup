@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_loading">Leyendo el inventario&#8230;</string>
+    <string name="backup_select_records">Elegir registros · %1$d</string>
+    <string name="backup_select_files">Elegir archivos · %1$d</string>
+    <string name="privacy_lock">Bloquear al salir de MsgBackup</string>
+    <string name="media_pause">Pausar</string>
+    <string name="media_play">Reproducir</string>
+</resources>

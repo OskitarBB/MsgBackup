@@ -70,6 +70,35 @@ public final class History extends SQLiteOpenHelper {
     static int days(Context c) { return prefs(c).getInt("days",30); }
     static long cutoff(Context c) { return System.currentTimeMillis()-days(c)*DAY; }
     static void prune(Context c) { get(c).getWritableDatabase().delete(TABLE,"at < ?",new String[]{""+cutoff(c)}); }
+    static int[] dashboardCounts(Context c) {
+        prune(c);
+
+        int[] counts = new int[3];
+
+        try (Cursor cursor = get(c).getReadableDatabase().rawQuery(
+                "SELECT kind, COUNT(*) FROM observations GROUP BY kind",
+                null)) {
+
+            while (cursor.moveToNext()) {
+
+                String kind = cursor.getString(0);
+                int total = cursor.getInt(1);
+
+                counts[0] += total;
+
+                if (REMOVE.equals(kind)) {
+                    counts[1] += total;
+                }
+
+                if (UPDATE.equals(kind)) {
+                    counts[2] += total;
+                }
+            }
+        }
+
+        return counts;
+    }
+
     public static int count(Context c) {
         prune(c);
         return (int)DatabaseUtils.queryNumEntries(get(c).getReadableDatabase(),TABLE);
@@ -136,6 +165,23 @@ public final class History extends SQLiteOpenHelper {
         if(r.getLong("linked")>1 || r.getLong("at")>System.currentTimeMillis()+DAY) throw new JSONException("Metadatos inválidos");
         return v;
     }
+    static void validateRows(JSONArray rows) throws JSONException {
+        if (rows.length() > 5000) {
+            throw new JSONException("Demasiados registros");
+        }
+
+        Set<String> ids = new HashSet<>();
+
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            validate(row);
+
+            if (!ids.add(row.getString("id"))) {
+                throw new JSONException("Registro duplicado");
+            }
+        }
+    }
+
     public static int restoreRows(Context c,JSONArray rows) throws JSONException {
         if(rows.length()>5000) throw new JSONException("Demasiados registros");
         SQLiteDatabase db=get(c).getWritableDatabase();
