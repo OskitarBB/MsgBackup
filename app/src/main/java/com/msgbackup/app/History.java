@@ -141,8 +141,8 @@ public final class History extends SQLiteOpenHelper {
         prune(c);
         return (int)DatabaseUtils.queryNumEntries(get(c).getReadableDatabase(),TABLE);
     }
-    static void observe(Context c,String stream,String pkg,String source,String topic,String sender,String body,String kind,long sent,boolean linked) {
-        if(!captureAllowed(c,pkg) || sensitive(topic,sender,body) || excluded(c,topic,sender)) return;
+    static String observe(Context c,String stream,String pkg,String source,String topic,String sender,String body,String kind,long sent,boolean linked) {
+        if(!captureAllowed(c,pkg) || sensitive(topic,sender,body) || excluded(c,topic,sender)) return null;
         ContentValues v=new ContentValues();
         v.put("id",uuid()); v.put("stream",stream); v.put("pkg",pkg); v.put("source",source);
         v.put("topic",topic); v.put("sender",sender); v.put("body",body); v.put("kind",kind);
@@ -151,6 +151,8 @@ public final class History extends SQLiteOpenHelper {
             protect(c,v);
             get(c).getWritableDatabase().insertOrThrow(TABLE,null,v);
             storageUnavailable=false;
+            LocalEvents.changed();
+            return v.getAsString("id");
         }catch(RuntimeException e){storageUnavailable=true;throw e;}
     }
     static JSONArray query(Context c,String clause,String[] args,String limit) throws JSONException {
@@ -191,6 +193,37 @@ public final class History extends SQLiteOpenHelper {
         }
         return result;
     }
+    static JSONArray chatRows(Context c,String pkg,String topic,int limit)throws JSONException {
+        prune(c);JSONArray result=new JSONArray();
+        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,"pkg=?",new String[]{pkg},null,null,"at DESC, rowid DESC")){
+            while(cursor.moveToNext()){
+                JSONObject r=row(c,cursor);
+                if(!topic.equals(r.getString("topic")))continue;
+                result.put(r);if(result.length()>=limit)break;
+            }
+        }
+        return result;
+    }
+    static JSONArray chatList(Context c)throws JSONException{
+        prune(c);JSONArray result=new JSONArray();Set<String> seen=new HashSet<>();
+        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,"kind<>? AND kind<>?",new String[]{REMOVE,GROUP},null,null,"at DESC, rowid DESC")){
+            while(cursor.moveToNext()){
+                JSONObject r=row(c,cursor);
+                if(seen.add(r.getString("pkg")+"\n"+r.getString("topic")))result.put(r);
+                if(result.length()>=200)break;
+            }
+        }return result;
+    }
+    static boolean contains(Context c,String id){
+        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,new String[]{"id"},"id=?",new String[]{id},null,null,null)){return cursor.moveToFirst();}
+    }
+    static void pruneLinks(Context c){
+        Set<String> ids=new HashSet<>();
+        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,new String[]{"id"},null,null,null,null,null)){
+            while(cursor.moveToNext())ids.add(cursor.getString(0));
+        }
+        ChatLinks.prune(c,ids);
+    }
     static JSONArray sequence(Context c,String pkg,String key,boolean group,int offset)throws JSONException{
         prune(c);JSONArray result=new JSONArray();int skipped=0;
         String sql=group?"pkg=?":"pkg=? AND stream=?";
@@ -220,8 +253,8 @@ public final class History extends SQLiteOpenHelper {
             default: return "Notificación observada";
         }
     }
-    static void delete(Context c,String id) { get(c).getWritableDatabase().delete(TABLE,"id=?",new String[]{id}); }
-    static void clear(Context c) { get(c).getWritableDatabase().delete(TABLE,null,null); }
+    static void delete(Context c,String id) { get(c).getWritableDatabase().delete(TABLE,"id=?",new String[]{id}); ChatLinks.remove(c,id); LocalEvents.changed(); }
+    static void clear(Context c) { get(c).getWritableDatabase().delete(TABLE,null,null); ChatLinks.clear(c); LocalEvents.changed(); }
     static ContentValues validate(JSONObject r) throws JSONException {
         ContentValues v=new ContentValues();
         int[] limits={36,36,255,32,512,512,4096,16};
@@ -278,6 +311,6 @@ public final class History extends SQLiteOpenHelper {
             }
             db.setTransactionSuccessful();
             return inserted;
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); LocalEvents.changed(); }
     }
 }

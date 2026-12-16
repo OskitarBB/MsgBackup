@@ -3,6 +3,8 @@ package com.msgbackup.app;
 import android.app.*;
 import android.content.*;
 import android.os.*;
+import android.net.Uri;
+import android.content.pm.ProviderInfo;
 import android.service.notification.*;
 import java.security.MessageDigest;
 import java.util.*;
@@ -42,12 +44,13 @@ public final class CaptureService extends NotificationListenerService implements
     @Override public void onListenerConnected() {
         super.onListenerConnected(); connected=true;
         handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }});
-        syncIndicator();
+        syncIndicator(); LocalEvents.changed();
     }
     @Override public void onListenerDisconnected() {
         connected=false; generation++;
         handler.post(streams::clear); syncIndicator();
-        super.onListenerDisconnected();
+        super.onListenerDisconnected(); LocalEvents.changed();
+        reconnect(this);
     }
     @Override public void onDestroy() {
         connected=false; generation++;
@@ -57,7 +60,11 @@ public final class CaptureService extends NotificationListenerService implements
         super.onDestroy();
     }
     @Override public void onSharedPreferenceChanged(SharedPreferences p,String key) {
-        generation++; handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }}); syncIndicator();
+        generation++; handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }}); syncIndicator(); LocalEvents.changed();
+    }
+    static void reconnect(Context c){
+        if(connected || !History.granted(c) || !History.prefs(c).getBoolean("active",false))return;
+        try{requestRebind(new ComponentName(c,CaptureService.class));}catch(RuntimeException ignored){}
     }
     private void syncIndicator() {
         NotificationManager mgr=getSystemService(NotificationManager.class);
@@ -99,6 +106,26 @@ public final class CaptureService extends NotificationListenerService implements
             catch(RuntimeException malformedOrUnavailable) { /* Never log notification contents. */ if(History.storageUnavailable)syncIndicator(); }
         });
     }
+    private void captureAttachment(String pkg,String topic,String sender,String id,Uri uri,String mime){
+        // Only a URI explicitly published as message data, owned by the selected source,
+        // and already readable under normal Android access checks. Never scan storage.
+        if(uri==null||mime==null||!"content".equals(uri.getScheme())||!History.prefs(this).getBoolean("capture_media",false)
+            ||!History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
+        try{
+            if(uri.getAuthority()==null||uri.getAuthority().equals(getPackageName()+".files"))return;
+            ProviderInfo owner=getPackageManager().resolveContentProvider(uri.getAuthority(),0);
+            if(owner==null||!pkg.equals(owner.packageName))return;
+            if(checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                 !=android.content.pm.PackageManager.PERMISSION_GRANTED)return;
+            if(!mime.matches("(?i)[a-z0-9.+_-]+/[a-z0-9.+_-]+"))return;
+            String name="Adjunto";
+            try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+                String hash=new Media(this).importStream(in,name,mime,false,System.currentTimeMillis(),false);
+                if(History.captureAllowed(this,pkg)&&History.prefs(this).getBoolean("capture_media",false)&&History.contains(this,id))
+                    ChatLinks.add(this,id,hash,false);
+            }
+        }catch(Exception ignored){/* An unavailable attachment remains only an observation. */}
+    }
     private void record(StatusBarNotification sbn,boolean remove) {
         String key=sbn.getKey(), pkg=sbn.getPackageName(), source=Integer.toString(sbn.getId());
         Stream s=streams.get(key);
@@ -138,12 +165,15 @@ public final class CaptureService extends NotificationListenerService implements
                     sender=field(((Person)msg.getParcelable("sender_person")).getName(),512);
                 String text=field(msg.getCharSequence("text"),4096);
                 long time=msg.getLong("time",0);
-                if(text.isEmpty() || History.sensitive(sender,text) || History.excluded(this,sender)) continue;
+                Uri attachment=msg.getParcelable("uri");
+                String mime=msg.getString("type");
+                if((text.isEmpty()&&attachment==null) || History.sensitive(sender,text) || History.excluded(this,sender)) continue;
+                if(text.isEmpty())text="Adjunto anunciado";
                 String signature=digest(sender,Long.toString(time),text);
                 boolean fresh=current.add(signature) && !s.seen.contains(signature);
                 if(fresh) {
-                    History.observe(this,s.id,pkg,source,topic,sender,text,History.MESSAGE,time,false);
-                    s.written=true;
+                    String id=History.observe(this,s.id,pkg,source,topic,sender,text,History.MESSAGE,time,false);
+                    if(id!=null){s.written=true;captureAttachment(pkg,topic,sender,id,attachment,mime);}
                 }
             }
             s.seen.clear(); s.seen.addAll(current);

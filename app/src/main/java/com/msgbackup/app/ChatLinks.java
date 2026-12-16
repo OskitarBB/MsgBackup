@@ -1,0 +1,30 @@
+package com.msgbackup.app;
+import android.content.Context;
+import android.content.SharedPreferences;
+import java.util.*;
+/** Local association with an observation UUID; does not assert identity of a remote message. */
+final class ChatLinks {
+    private static SharedPreferences prefs(Context c){return c.getSharedPreferences("chat_media_links",0);}
+    static synchronized void add(Context c,String id,String hash,boolean manual){
+        if(!valid(id)||!hash.matches("[0-9a-f]{64}"))throw new IllegalArgumentException();
+        SharedPreferences p=prefs(c);Set<String> items=new HashSet<>(p.getStringSet(id,Collections.emptySet()));
+        items.add((manual?"m:":"a:")+hash);
+        if(!p.edit().putStringSet(id,items).commit())throw new IllegalStateException("No se pudo asociar");
+        LocalEvents.changed();
+    }
+    static synchronized Map<String,Boolean> get(Context c,String id){
+        Map<String,Boolean> result=new LinkedHashMap<>();
+        if(valid(id))for(String x:new TreeSet<>(prefs(c).getStringSet(id,Collections.emptySet()))){
+            if(x.matches("[am]:[0-9a-f]{64}"))result.merge(x.substring(2),x.startsWith("m:"),(a,b)->a&&b);
+        }
+        return result;
+    }
+    static synchronized void remove(Context c,String id){prefs(c).edit().remove(id).apply();}
+    static synchronized void clear(Context c){prefs(c).edit().clear().apply();}
+    static synchronized void prune(Context c,Collection<String> live){
+        SharedPreferences p=prefs(c);SharedPreferences.Editor e=p.edit();
+        for(String k:p.getAll().keySet())if(!live.contains(k))e.remove(k);
+        e.apply();
+    }
+    private static boolean valid(String id){try{return UUID.fromString(id).toString().equals(id);}catch(Exception e){return false;}}
+}

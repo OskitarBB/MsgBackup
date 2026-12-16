@@ -104,11 +104,11 @@ public final class MediaScreen {
             ImageView icon=d.badge(res,d.accent,d.soft);
             if(grid){row.addView(icon,-1,dp(88));}
             else row.addView(icon,dp(52),dp(52));
-            if(i.mime.startsWith("image/")){
+            if(i.mime.startsWith("image/")||i.mime.startsWith("video/")){
                 icon.setPadding(0,0,0,0);icon.setScaleType(ImageView.ScaleType.CENTER_CROP);icon.setClipToOutline(true);
                 Bitmap cached=thumbs.get(i.hash);
                 if(cached!=null){icon.clearColorFilter();icon.setImageBitmap(cached);}
-                else images.execute(()->{Bitmap bm=decode(i.hash,320);if(bm!=null){
+                else images.execute(()->{Bitmap bm=thumbnail(i,320);if(bm!=null){
                     thumbs.put(i.hash,bm);activity.runOnUiThread(()->{if(!closed){icon.clearColorFilter();icon.setImageBitmap(bm);}});}});
             }
             LinearLayout titles=d.col();titles.setPadding(grid?0:dp(12),grid?dp(9):0,0,0);
@@ -123,7 +123,18 @@ public final class MediaScreen {
         return (i.favorite?"★  ":"")+Media.kind(i.mime)+" · "+Formatter.formatFileSize(activity,i.size)+" · "+
             DateFormat.getDateInstance(DateFormat.SHORT).format(new Date(i.date));
     }
-    private Bitmap decode(String hash,int max){
+    Bitmap thumbnail(Media.Item i,int max){
+        if(!i.mime.startsWith("video/"))return decode(i.hash,max);
+        android.media.MediaMetadataRetriever r=new android.media.MediaMetadataRetriever();
+        try{
+            r.setDataSource(activity,MediaProvider.uri(activity,i.hash));
+            if(android.os.Build.VERSION.SDK_INT>=27)return r.getScaledFrameAtTime(0,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,max,max);
+            Bitmap b=r.getFrameAtTime(0);if(b==null)return null;
+            float scale=Math.min(1f,(float)max/Math.max(b.getWidth(),b.getHeight()));
+            return Bitmap.createScaledBitmap(b,Math.max(1,Math.round(b.getWidth()*scale)),Math.max(1,Math.round(b.getHeight()*scale)),true);
+        }catch(Exception e){return null;}finally{try{r.release();}catch(Exception ignored){}}
+    }
+    Bitmap decode(String hash,int max){
         BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
         try {
             try(InputStream in=media.openRead(hash)){BitmapFactory.decodeStream(in,null,opt);}
@@ -166,12 +177,22 @@ public final class MediaScreen {
     private interface Action{void run()throws Exception;}
     private void change(Action action){io.execute(()->{try{action.run();activity.runOnUiThread(this::refresh);}
         catch(Exception e){activity.runOnUiThread(()->toast("No se pudo modificar la copia."));}});}
-    private void open(Media.Item i){
+    void open(Media.Item i){
         if(i.mime.startsWith("image/")){
             ImageView picture=new ImageView(activity);picture.setContentDescription(i.name);picture.setAdjustViewBounds(true);
             AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(i.name).setView(picture)
                 .setNegativeButton("Cerrar",null).setNeutralButton("Abrir con…",(d,n)->external(i,false)).show();
-            images.execute(()->{Bitmap b=decode(i.hash,1600);activity.runOnUiThread(()->{
+            images.execute(()->{
+                if(android.os.Build.VERSION.SDK_INT>=28&&(i.mime.equals("image/gif")||i.mime.equals("image/webp"))){
+                    try{
+                        android.graphics.drawable.Drawable anim=ImageDecoder.decodeDrawable(
+                            ImageDecoder.createSource(activity.getContentResolver(),MediaProvider.uri(activity,i.hash)),
+                            (decoder,info,source)->{int largest=Math.max(info.getSize().getWidth(),info.getSize().getHeight());decoder.setTargetSampleSize(Math.max(1,(largest+1599)/1600));});
+                        activity.runOnUiThread(()->{if(!closed&&dialog.isShowing()){picture.setImageDrawable(anim);if(anim instanceof android.graphics.drawable.Animatable)((android.graphics.drawable.Animatable)anim).start();}});
+                        return;
+                    }catch(Exception ignored){}
+                }
+                Bitmap b=decode(i.hash,1600);activity.runOnUiThread(()->{
                 if(!closed&&dialog.isShowing()){if(b!=null) picture.setImageBitmap(b);else toast("Vista previa no disponible.");}
             });});return;
         }

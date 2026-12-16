@@ -152,6 +152,18 @@ public final class Checks extends Instrumentation {
                 }
             }
 
+            ChatLinks.add(c,id,hash,true);
+            check(Boolean.TRUE.equals(ChatLinks.get(c,id).get(hash)),"Manual conversation attachment");
+            JSONArray chat=History.chatRows(c,"com.msgbackup.fixture","Ensayo de copia local",100);
+            boolean inChat=false;
+            for(int j=0;j<chat.length();j++)if(id.equals(chat.getJSONObject(j).getString("id")))inChat=true;
+            check(inChat,"Conversation query");
+            boolean listed=false;JSONArray conversations=History.chatList(c);
+            for(int j=0;j<conversations.length();j++)if("Ensayo de copia local".equals(conversations.getJSONObject(j).getString("topic")))listed=true;
+            check(listed,"Conversation list");
+            ChatLinks.remove(c,id);
+            check(ChatLinks.get(c,id).isEmpty(),"Conversation link cleanup");
+
             String repeated = media.importStream(
                 new ByteArrayInputStream(data),
                 "QA-document.txt",
