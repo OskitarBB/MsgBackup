@@ -125,9 +125,7 @@ public final class HistoryScreen {
         LinearLayout list=d.col();p.addView(list);
         reads.execute(()->{
             try {
-                String sql="(instr(lower(body),lower(?))>0 OR instr(lower(topic),lower(?))>0 OR instr(lower(sender),lower(?))>0) AND (?='' OR pkg=?) AND at>=? AND (?='' OR kind=?)";
-                String[] args={term,term,term,pkg,pkg,""+(days[period]==0?0:System.currentTimeMillis()-History.DAY*days[period]),kinds[kind],kinds[kind]};
-                JSONArray rows=grouped?History.queryGroups(a,sql,args,offset):History.query(a,sql,args,"41 OFFSET "+offset);
+                JSONArray rows=History.search(a,term,pkg,days[period]==0?0:System.currentTimeMillis()-History.DAY*days[period],kinds[kind],grouped,offset);
                 a.runOnUiThread(()->{
                     if(a.isDestroyed() || list.getParent()!=p)return;
                     if(rows.length()==0)d.empty(list,"Sin registros","Comprueba los filtros y el estado de captura en Privacidad.");
@@ -196,8 +194,7 @@ public final class HistoryScreen {
         LinearLayout list=new LinearLayout(a);list.setOrientation(LinearLayout.VERTICAL);p.addView(list);
         reads.execute(()->{
             try {
-                String sql=group?"pkg=? AND topic=?":"pkg=? AND stream=?";
-                JSONArray rows=History.query(a,sql,new String[]{r.optString("pkg"),r.optString(group?"topic":"stream")},"41 OFFSET "+offset);
+                JSONArray rows=History.sequence(a,r.optString("pkg"),r.optString(group?"topic":"stream"),group,offset);
                 a.runOnUiThread(()->{
                     if(a.isDestroyed() || list.getParent()!=p) return;
                     if(offset>0)button(a,list,"Página anterior",()->sequence(a,p,r,back,group,offset-40));

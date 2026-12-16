@@ -41,7 +41,7 @@ public final class CaptureService extends NotificationListenerService implements
     }
     @Override public void onListenerConnected() {
         super.onListenerConnected(); connected=true;
-        handler.post(()->{streams.clear(); History.prune(this);});
+        handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }});
         syncIndicator();
     }
     @Override public void onListenerDisconnected() {
@@ -57,7 +57,7 @@ public final class CaptureService extends NotificationListenerService implements
         super.onDestroy();
     }
     @Override public void onSharedPreferenceChanged(SharedPreferences p,String key) {
-        generation++; handler.post(()->{streams.clear(); History.prune(this);}); syncIndicator();
+        generation++; handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }}); syncIndicator();
     }
     private void syncIndicator() {
         NotificationManager mgr=getSystemService(NotificationManager.class);
@@ -67,8 +67,8 @@ public final class CaptureService extends NotificationListenerService implements
         Intent launch=getPackageManager().getLaunchIntentForPackage(getPackageName());
         if(launch==null) return;
         Notification n=new Notification.Builder(this,CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_menu_save).setContentTitle("MsgBackup · Captura activa")
-                .setContentText("Solo se guardan avisos de las aplicaciones seleccionadas.")
+                .setSmallIcon(android.R.drawable.ic_menu_save).setContentTitle(History.storageUnavailable?"MsgBackup · Almacenamiento no disponible":"MsgBackup · Captura activa")
+                .setContentText(History.storageUnavailable?"No se pudo guardar el último aviso.":"Solo se guardan avisos de las aplicaciones seleccionadas.")
                 .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
                 .setContentIntent(PendingIntent.getActivity(this,0,launch,PendingIntent.FLAG_IMMUTABLE)).build();
         mgr.notify(INDICATOR,n);
@@ -96,7 +96,7 @@ public final class CaptureService extends NotificationListenerService implements
         handler.post(()->{
             if(!connected || epoch!=generation || !History.captureAllowed(this,sbn.getPackageName()) || !visible(this)) return;
             try { record(sbn,remove); }
-            catch(RuntimeException malformedOrUnavailable) { /* A publisher may send malformed extras. Never log their contents. */ }
+            catch(RuntimeException malformedOrUnavailable) { /* Never log notification contents. */ if(History.storageUnavailable)syncIndicator(); }
         });
     }
     private void record(StatusBarNotification sbn,boolean remove) {

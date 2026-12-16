@@ -37,6 +37,18 @@ public final class MainActivity extends Activity {
         if (state != null) page = state.getString("page", "Inicio");
         media = new MediaScreen(this);
         backup = new BackupScreen(this);
+        Context storageContext=getApplicationContext();
+        new Thread(()->{
+            try{
+                History.get(storageContext).getWritableDatabase();
+                new Media(storageContext).migrateAll();
+            }catch(Exception e){
+                runOnUiThread(()->{
+                    if(!isFinishing()&&!isDestroyed())Toast.makeText(this,
+                        "No se completó la protección local. Conserva tus respaldos.",Toast.LENGTH_LONG).show();
+                });
+            }
+        },"MsgBackup-local-protection").start();
     }
     private boolean locked() { return getSharedPreferences("interface",0).getBoolean("lock",false) && !unlocked; }
     @Override protected void onResume() {

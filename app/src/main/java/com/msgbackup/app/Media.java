@@ -26,19 +26,38 @@ public final class Media {
         }
     }
     private static class Helper extends SQLiteOpenHelper {
-        Helper(Context c) { super(c,"media.db",null,1); }
+        private final Context ctx;
+        Helper(Context c) { super(c,"media.db",null,2);ctx=c.getApplicationContext(); }
+        @Override public void onConfigure(SQLiteDatabase db){
+            super.onConfigure(db);
+            try(Cursor cursor=db.rawQuery("PRAGMA secure_delete=ON",null)){cursor.moveToFirst();}
+        }
         public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE items(sha256 TEXT PRIMARY KEY,name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,date INTEGER NOT NULL,status INTEGER NOT NULL,favorite INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX item_date ON items(date DESC)");
         }
-        public void onUpgrade(SQLiteDatabase db,int old,int next) { throw new IllegalStateException("Versión de catálogo incompatible"); }
+        public void onUpgrade(SQLiteDatabase db,int old,int next) {
+            if(old!=1||next!=2)throw new IllegalStateException("Versión de catálogo incompatible");
+            String after="";
+            while(true){
+                ArrayList<String[]> batch=new ArrayList<>();
+                try(Cursor cursor=db.query(TABLE,new String[]{"sha256","name"},"sha256>?",new String[]{after},null,null,"sha256","128")){
+                    while(cursor.moveToNext()){after=cursor.getString(0);batch.add(new String[]{after,cursor.getString(1)});}
+                }
+                if(batch.isEmpty())break;
+                for(String[] item:batch){
+                    ContentValues v=new ContentValues();v.put("name",Vault.text(ctx,item[1],"media-name:"+item[0]));
+                    db.update(TABLE,v,"sha256=?",new String[]{item[0]});
+                }
+            }
+        }
     }
     public static final class Item {
         public final String hash,name,mime;
         public final long size,date;
         public final boolean status,favorite;
-        Item(Cursor c) {
-            hash=c.getString(0); name=c.getString(1); mime=c.getString(2); size=c.getLong(3);
+        Item(Context context,Cursor c) {
+            hash=c.getString(0); name=Vault.reveal(context,c.getString(1),"media-name:"+hash); mime=c.getString(2); size=c.getLong(3);
             date=c.getLong(4); status=c.getInt(5)!=0; favorite=c.getInt(6)!=0;
         }
         JSONObject json() throws JSONException {
@@ -47,16 +66,19 @@ public final class Media {
         }
     }
     public List<Item> list(boolean statuses,String search) {
-        List<Item> items=new ArrayList<>();
-        String where = (statuses ? "status=1 AND " : "") + "instr(lower(name),lower(?))>0";
-        try(Cursor c=db().query(TABLE,COLS,where,new String[]{search==null?"":search},null,null,"date DESC,name,sha256")) {
-            while(c.moveToNext()) items.add(new Item(c));
+        List<Item> items=new ArrayList<>();String needle=search==null?"":search.toLowerCase(Locale.ROOT);
+        try(Cursor cursor=db().query(TABLE,COLS,statuses?"status=1":null,null,null,null,"date DESC,sha256")) {
+            while(cursor.moveToNext()){
+                Item item=new Item(ctx,cursor);
+                if(item.name.toLowerCase(Locale.ROOT).contains(needle))items.add(item);
+            }
         }
+        Collections.sort(items,Comparator.comparingLong((Item i)->i.date).reversed().thenComparing(i->i.name).thenComparing(i->i.hash));
         return items;
     }
     public Item get(String hash) {
         try(Cursor c=db().query(TABLE,COLS,"sha256=?",new String[]{hash},null,null,null)) {
-            return c.moveToFirst()? new Item(c):null;
+            return c.moveToFirst()? new Item(ctx,c):null;
         }
     }
     public int count() {
@@ -67,9 +89,59 @@ public final class Media {
         if(!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IllegalStateException("Almacenamiento no disponible");
         return dir;
     }
-    public File file(String hash) {
-        if(hash==null || !hash.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Identificador inválido");
+    private File legacyFile(String hash){
+        if(hash==null||!hash.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Identificador inválido");
         return new File(dir(),hash);
+    }
+    File file(String hash){return new File(legacyFile(hash).getPath()+".enc");}
+    private static void drain(InputStream in)throws IOException{
+        byte[] buf=new byte[65536];while(in.read(buf)!=-1){}
+        Arrays.fill(buf,(byte)0);
+    }
+    private void ensureEncrypted(Item item)throws Exception{
+        File old=legacyFile(item.hash),encrypted=file(item.hash);
+        if(encrypted.isFile()){
+            if(old.isFile()){
+                try(InputStream in=MediaVault.open(ctx,encrypted,item.hash,item.size)){drain(in);}
+                if(!old.delete())throw new IOException("No se pudo retirar la copia anterior");
+            }
+            return;
+        }
+        if(!old.isFile())throw new FileNotFoundException("Archivo no disponible");
+        File temp=File.createTempFile("vault-",".part",dir());
+        try{
+            MediaVault.Result result;
+            try(InputStream in=new BufferedInputStream(new FileInputStream(old))){result=MediaVault.write(ctx,in,temp);}
+            if(!result.hash.equals(item.hash)||result.size!=item.size)throw new IOException("La copia anterior no coincide");
+            try(InputStream in=MediaVault.open(ctx,temp,item.hash,item.size)){drain(in);}
+            if(!temp.renameTo(encrypted))throw new IOException("No se pudo proteger la copia");
+            if(!old.delete())throw new IOException("No se pudo retirar la copia anterior");
+        }finally{temp.delete();}
+    }
+    void migrateAll()throws Exception{
+        // Keep per-file locking rather than blocking other media operations for the entire migration.
+        List<Item> items=list(false,"");
+        Exception first=null;
+        for(Item item:items){
+            synchronized(LOCK){
+                try{if(get(item.hash)!=null)ensureEncrypted(item);}
+                catch(Exception e){if(first==null)first=e;}
+            }
+        }
+        synchronized(LOCK){
+            File[] stale=dir().listFiles();
+            if(stale!=null)for(File f:stale)if(f.getName().startsWith("vault-")&&f.getName().endsWith(".part")
+                &&System.currentTimeMillis()-f.lastModified()>86400000L)f.delete();
+        }
+        if(first!=null)throw first;
+    }
+    InputStream openRead(String hash)throws IOException{
+        synchronized(LOCK){
+            try{
+                Item item=get(hash);if(item==null)throw new FileNotFoundException("Archivo no disponible");
+                ensureEncrypted(item);return MediaVault.open(ctx,file(hash),hash,item.size);
+            }catch(Exception e){throw new IOException("No se pudo abrir la copia local",e);}
+        }
     }
     public static String kind(String mime) {
         if(mime.startsWith("image/")) return "Imágenes";
@@ -105,39 +177,30 @@ public final class Media {
             return importStream(in,name,r.getType(uri),status,System.currentTimeMillis(),false);
         }
     }
-    private static String copyDigest(InputStream in,File out) throws Exception {
-        MessageDigest digest=MessageDigest.getInstance("SHA-256");
-        long n=0;
-        if(in==null) throw new IOException("Documento inaccesible");
-        try(FileOutputStream sink=new FileOutputStream(out)) {
-            byte[] buffer=new byte[65536]; int read;
-            while((read=in.read(buffer))!=-1) {
-                n+=read; if(n>MAX) throw new IOException("Máximo de 256 MiB por archivo");
-                digest.update(buffer,0,read); sink.write(buffer,0,read);
-            }
+    private static void copyEncrypted(File in,File out)throws IOException{
+        try(InputStream source=new FileInputStream(in);FileOutputStream sink=new FileOutputStream(out)){
+            byte[] buffer=new byte[65536];int n;
+            while((n=source.read(buffer))!=-1)sink.write(buffer,0,n);
             sink.getFD().sync();
         }
-        StringBuilder hex=new StringBuilder(64);
-        for(byte b:digest.digest()) hex.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
-        return hex.toString();
     }
     public String importStream(InputStream in,String name,String mime,boolean status,long date,boolean favorite) throws Exception {
         name=cleanName(name); mime=cleanMime(mime,name);
         if(status && !(mime.startsWith("image/")||mime.startsWith("video/"))) throw new IOException("Selecciona una imagen o un video");
         synchronized(LOCK) {
-            File tmp=File.createTempFile("copy_",".part",ctx.getCacheDir());
+            File tmp=File.createTempFile("vault-",".part",dir());
             try {
-                String hash=copyDigest(in,tmp);
-                ContentValues row=values(hash,name,mime,tmp.length(),date,status,favorite);
+                MediaVault.Result result=MediaVault.write(ctx,in,tmp);String hash=result.hash;
+                ContentValues row=values(hash,name,mime,result.size,date,status,favorite);
                 List<File> created=new ArrayList<>();
                 try { install(row,tmp,created); } catch(Exception e) { for(File f:created) f.delete(); throw e; }
                 return hash;
             } finally {tmp.delete();}
         }
     }
-    private static ContentValues values(String hash,String name,String mime,long size,long date,boolean status,boolean favorite) {
+    private ContentValues values(String hash,String name,String mime,long size,long date,boolean status,boolean favorite) {
         ContentValues v=new ContentValues();
-        v.put("sha256",hash); v.put("name",name); v.put("mime",mime); v.put("size",size); v.put("date",date);
+        v.put("sha256",hash); v.put("name",Vault.text(ctx,name,"media-name:"+hash)); v.put("mime",mime); v.put("size",size); v.put("date",date);
         v.put("status",status); v.put("favorite",favorite); return v;
     }
     private void install(ContentValues v,File tmp,List<File> created) throws IOException {
@@ -161,8 +224,9 @@ public final class Media {
     public void delete(String hash) throws IOException {
         synchronized(LOCK) {
             ctx.revokeUriPermission(MediaProvider.uri(ctx,hash),Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            File f=file(hash);
-            if(f.exists() && !f.delete()) throw new IOException("No se pudo eliminar la copia");
+            File f=file(hash),old=legacyFile(hash);
+            if(f.exists()&&!f.delete())throw new IOException("No se pudo eliminar la copia");
+            if(old.exists()&&!old.delete())throw new IOException("No se pudo eliminar la copia anterior");
             db().delete(TABLE,"sha256=?",new String[]{hash});
         }
     }
@@ -170,7 +234,7 @@ public final class Media {
         JSONArray rows=new JSONArray(); for(Item i:new Media(ctx).list(false,"")) rows.put(i.json());return rows;
     }
     public static String backupLabel(JSONObject row) { return cleanName(row.optString("name","Archivo")); }
-    public static File backupFile(Context c,String sha256) { return new Media(c).file(sha256); }
+    static InputStream backupRead(Context c,String sha256)throws IOException{return new Media(c).openRead(sha256);}
     public static int restoreRows(Context c,JSONArray rows,File stagedDir) throws Exception {
         if(rows.length()>10000) throw new IOException("Demasiados archivos");
         Media media=new Media(c); Set<String> hashes=new HashSet<>();
@@ -185,12 +249,13 @@ public final class Media {
                     boolean status=j.getBoolean("status");
                     if(!hash.matches("[0-9a-f]{64}")||!hashes.add(hash)||!name.equals(cleanName(name))||!validMime(mime)
                         ||size<0||size>MAX||date<0||status && !(mime.startsWith("image/")||mime.startsWith("video/"))) throw new IOException("Metadatos incompatibles");
-                    File src=new File(stagedDir,hash); if(!src.isFile()||src.length()!=size) throw new IOException("Archivo incompleto");
-                    File tmp=File.createTempFile("restore_",".part",c.getCacheDir());
-                    try(InputStream in=new FileInputStream(src)) {
-                        if(!hash.equals(copyDigest(in,tmp))) throw new IOException("Integridad incorrecta");
+                    File src=new File(stagedDir,hash);if(!src.isFile())throw new IOException("Archivo incompleto");
+                    File tmp=File.createTempFile("vault-",".part",media.dir());
+                    try {
+                        try(InputStream in=MediaVault.open(c,src,hash,size)){drain(in);}
+                        copyEncrypted(src,tmp);
                         if(media.get(hash)==null) added++;
-                        media.install(values(hash,name,mime,size,date,status,j.getBoolean("favorite")),tmp,created);
+                        media.install(media.values(hash,name,mime,size,date,status,j.getBoolean("favorite")),tmp,created);
                     } finally {tmp.delete();}
                 }
                 db.setTransactionSuccessful();

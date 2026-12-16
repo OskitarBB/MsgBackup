@@ -74,13 +74,24 @@ final class Backup {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject meta = files.getJSONObject(i);
                 String hash = meta.getString("sha256");
-                try (InputStream in = new FileInputStream(Media.backupFile(c, hash))) {
+                try (InputStream in = Media.backupRead(c,hash)) {
                     if (!digest(in, out, meta.getLong("size")).equals(hash) || in.read() != -1)
                         throw new IOException("El archivo ha cambiado");
                 }
             }
         }
         return payload;
+    }
+    private static final class Bounded extends InputStream {
+        private final InputStream in;private long remaining;
+        Bounded(InputStream in,long size){this.in=in;remaining=size;}
+        @Override public int read()throws IOException{
+            if(remaining==0)return -1;int b=in.read();if(b<0)throw new EOFException();remaining--;return b;
+        }
+        @Override public int read(byte[] b,int off,int len)throws IOException{
+            if(len==0)return 0;if(remaining==0)return -1;
+            int n=in.read(b,off,(int)Math.min(len,remaining));if(n<=0)throw new EOFException();remaining-=n;return n;
+        }
     }
     static int[] unpack(Context c, File payload, File dir) throws Exception {
         JSONArray rows, files;
@@ -101,9 +112,9 @@ final class Backup {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject meta = files.getJSONObject(i);
                 String hash = meta.getString("sha256");
-                try (OutputStream out = new BufferedOutputStream(new FileOutputStream(new File(dir, hash)))) {
-                    if (!digest(in, out, meta.getLong("size")).equals(hash)) throw new IOException("Huella inválida");
-                }
+                long length=meta.getLong("size");
+                MediaVault.Result result=MediaVault.write(c,new Bounded(in,length),new File(dir,hash));
+                if(result.size!=length||!result.hash.equals(hash))throw new IOException("Huella inválida");
             }
         }
         int media = Media.restoreRows(c, files, dir);

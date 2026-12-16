@@ -108,7 +108,7 @@ public final class MediaScreen {
                 icon.setPadding(0,0,0,0);icon.setScaleType(ImageView.ScaleType.CENTER_CROP);icon.setClipToOutline(true);
                 Bitmap cached=thumbs.get(i.hash);
                 if(cached!=null){icon.clearColorFilter();icon.setImageBitmap(cached);}
-                else images.execute(()->{Bitmap bm=decode(media.file(i.hash),320);if(bm!=null){
+                else images.execute(()->{Bitmap bm=decode(i.hash,320);if(bm!=null){
                     thumbs.put(i.hash,bm);activity.runOnUiThread(()->{if(!closed){icon.clearColorFilter();icon.setImageBitmap(bm);}});}});
             }
             LinearLayout titles=d.col();titles.setPadding(grid?0:dp(12),grid?dp(9):0,0,0);
@@ -123,15 +123,15 @@ public final class MediaScreen {
         return (i.favorite?"★  ":"")+Media.kind(i.mime)+" · "+Formatter.formatFileSize(activity,i.size)+" · "+
             DateFormat.getDateInstance(DateFormat.SHORT).format(new Date(i.date));
     }
-    private static Bitmap decode(File file,int max){
+    private Bitmap decode(String hash,int max){
         BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
         try {
-            BitmapFactory.decodeFile(file.getPath(),opt);
+            try(InputStream in=media.openRead(hash)){BitmapFactory.decodeStream(in,null,opt);}
             if(opt.outWidth<1||opt.outHeight<1)return null;
             opt.inJustDecodeBounds=false;opt.inSampleSize=1;
-            while(Math.max(opt.outWidth,opt.outHeight)/opt.inSampleSize>max) opt.inSampleSize*=2;
-            return BitmapFactory.decodeFile(file.getPath(),opt);
-        }catch(RuntimeException e){return null;}
+            while(Math.max(opt.outWidth,opt.outHeight)/opt.inSampleSize>max)opt.inSampleSize*=2;
+            try(InputStream in=media.openRead(hash)){return BitmapFactory.decodeStream(in,null,opt);}
+        }catch(Exception e){return null;}
     }
     private void pick(boolean state){
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
@@ -171,7 +171,7 @@ public final class MediaScreen {
             ImageView picture=new ImageView(activity);picture.setContentDescription(i.name);picture.setAdjustViewBounds(true);
             AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(i.name).setView(picture)
                 .setNegativeButton("Cerrar",null).setNeutralButton("Abrir con…",(d,n)->external(i,false)).show();
-            images.execute(()->{Bitmap b=decode(media.file(i.hash),1600);activity.runOnUiThread(()->{
+            images.execute(()->{Bitmap b=decode(i.hash,1600);activity.runOnUiThread(()->{
                 if(!closed&&dialog.isShowing()){if(b!=null) picture.setImageBitmap(b);else toast("Vista previa no disponible.");}
             });});return;
         }

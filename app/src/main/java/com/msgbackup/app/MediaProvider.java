@@ -25,7 +25,28 @@ public final class MediaProvider extends ContentProvider {
     @Override public String getType(Uri uri) { return item(uri).mime; }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode) throws FileNotFoundException {
         if(!"r".equals(mode)) throw new FileNotFoundException("Solo lectura");
-        return ParcelFileDescriptor.open(media.file(item(uri).hash),ParcelFileDescriptor.MODE_READ_ONLY);
+        // A seekable descriptor for media players, with the temporary path unlinked
+        // before any plaintext is written. Android retains the file only while open.
+        File temp=null;ParcelFileDescriptor descriptor=null;
+        try{
+            Media.Item selected=item(uri);
+            Context context=getContext();if(context==null)throw new IOException("Sin contexto");
+            temp=File.createTempFile("view-",".tmp",context.getCacheDir());
+            descriptor=ParcelFileDescriptor.open(temp,ParcelFileDescriptor.MODE_READ_ONLY);
+            try(InputStream in=media.openRead(selected.hash);OutputStream out=new FileOutputStream(temp)){
+                if(!temp.delete())throw new IOException("No se pudo desvincular el archivo temporal");
+                byte[] buffer=new byte[65536];int n;long total=0;
+                while((n=in.read(buffer))!=-1){out.write(buffer,0,n);total+=n;}
+                if(total!=selected.size)throw new IOException("Tamaño incorrecto");
+            }
+            ParcelFileDescriptor result=descriptor;descriptor=null;return result;
+        }catch(Exception e){
+            FileNotFoundException error=new FileNotFoundException("No se pudo abrir la copia protegida");
+            error.initCause(e);throw error;
+        }finally{
+            if(descriptor!=null)try{descriptor.close();}catch(IOException ignored){}
+            if(temp!=null&&temp.exists())temp.delete();
+        }
     }
     @Override public Cursor query(Uri uri,String[] cols,String selection,String[] args,String order) {
         Media.Item item=item(uri);

@@ -74,6 +74,30 @@ public final class Checks extends Instrumentation {
                 "Synthetic record"
             );
 
+            try(android.database.Cursor cur=History.get(c).getReadableDatabase().rawQuery(
+                "SELECT topic,sender,body FROM observations WHERE id=?",new String[]{id})){
+                check(cur.moveToFirst() && cur.getString(0).startsWith("v1:") &&
+                    cur.getString(1).startsWith("v1:") && cur.getString(2).startsWith("v1:") &&
+                    !cur.getString(2).contains(record.getString("body")),"History encrypted at rest");
+            }
+            JSONArray found=History.search(c,"Mensaje ficticio de laboratorio","com.msgbackup.fixture",now-1000,History.POST,false,0);
+            boolean foundId=false;
+            for(int j=0;j<found.length();j++)if(id.equals(found.getJSONObject(j).getString("id")))foundId=true;
+            check(foundId,"Encrypted history search");
+            String cipher=Vault.text(c,"Texto sintético","qa:one");
+            check("Texto sintético".equals(Vault.reveal(c,cipher,"qa:one")),"Keystore round trip");
+            boolean wrongDomain=false;
+            try{Vault.reveal(c,cipher,"qa:two");}catch(IllegalStateException expected){wrongDomain=true;}
+            check(wrongDomain,"AAD mismatch rejected");
+            try(android.database.sqlite.SQLiteDatabase legacy=android.database.sqlite.SQLiteDatabase.create(null)){
+                History.get(c).onCreate(legacy);
+                legacy.insertOrThrow("observations",null,History.validate(record));
+                History.get(c).onUpgrade(legacy,1,2);
+                try(android.database.Cursor cur=legacy.rawQuery("SELECT body FROM observations WHERE id=?",new String[]{id})){
+                    check(cur.moveToFirst()&&record.getString("body").equals(Vault.reveal(c,cur.getString(0),"history:"+id+":body")),"Legacy history migration");
+                }
+            }
+
             byte[] data = (
                 "Synthetic QA document " + UUID.randomUUID()
             ).getBytes(StandardCharsets.UTF_8);
@@ -91,6 +115,42 @@ public final class Checks extends Instrumentation {
                 media.get(hash) != null,
                 "Media import"
             );
+
+              try(android.database.sqlite.SQLiteDatabase raw=android.database.sqlite.SQLiteDatabase.openDatabase(
+                c.getDatabasePath("media.db").getPath(),null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+                android.database.Cursor cur=raw.rawQuery("SELECT name FROM items WHERE sha256=?",new String[]{hash})){
+                check(cur.moveToFirst()&&cur.getString(0).startsWith("v1:")&&!cur.getString(0).contains("QA-document.txt"),"Media name encrypted");
+            }
+            try(DataInputStream raw=new DataInputStream(new FileInputStream(media.file(hash)))){
+                check(raw.readInt()==MediaVault.MAGIC,"Encrypted media format");
+            }
+            File legacyFile=new File(media.file(hash).getParentFile(),hash);
+            if(!media.file(hash).delete())throw new IOException("Synthetic encrypted file cleanup");
+            try(OutputStream out=new FileOutputStream(legacyFile)){out.write(data);}
+            try(InputStream in=media.openRead(hash);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                Backup.digest(in,out,data.length);
+                check(in.read()==-1 && Arrays.equals(data,out.toByteArray()) && !legacyFile.exists(),"Legacy media migration");
+            }
+            File altered=File.createTempFile("qa-tamper-",".tmp",c.getCacheDir());
+            try{
+                java.nio.file.Files.copy(media.file(hash).toPath(),altered.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                try(RandomAccessFile rw=new RandomAccessFile(altered,"rw")){
+                    rw.seek(rw.length()-1);int value=rw.read();rw.seek(rw.length()-1);rw.write(value^1);
+                }
+                boolean rejected=false;
+                try(InputStream in=MediaVault.open(c,altered,hash,data.length)){while(in.read()!=-1){}}
+                catch(IOException expected){rejected=true;}
+                check(rejected,"Altered media rejected");
+            }finally{altered.delete();}
+            try(android.os.ParcelFileDescriptor fd=c.getContentResolver().openFileDescriptor(MediaProvider.uri(c,hash),"r")){
+                if(fd==null)throw new IOException("Provider descriptor missing");
+                // Duplicate so the outer descriptor remains independently managed.
+                try(InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(android.os.ParcelFileDescriptor.dup(fd.getFileDescriptor()));
+                    ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                    Backup.digest(in,out,data.length);
+                    check(in.read()==-1 && Arrays.equals(data,out.toByteArray()),"Provider readable descriptor");
+                }
+            }
 
             String repeated = media.importStream(
                 new ByteArrayInputStream(data),
@@ -191,7 +251,7 @@ public final class Checks extends Instrumentation {
             ByteArrayOutputStream restoredContent =
                 new ByteArrayOutputStream();
 
-            try (InputStream in = new FileInputStream(media.file(hash))) {
+            try (InputStream in = media.openRead(hash)) {
 
                 Backup.digest(
                     in, restoredContent, data.length

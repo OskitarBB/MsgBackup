@@ -21,8 +21,14 @@ public final class History extends SQLiteOpenHelper {
     private static final Pattern SECRET = Pattern.compile("(?iu)(?:contrase[ñn]a|password|passcode|passwd|\\bpin\\b|\\botp\\b|token|verification|verificaci[oó]n|autenticaci[oó]n|one.time|security code|two.factor|c[oó]digo|clave|cvv|iban|tarjeta|credit card|recovery phrase|secret key|bearer\\s|://[^\\s/]+:[^\\s/]+@|\\b\\d(?:[ -]?\\d){3,}\\b)");
     static final Pattern PACKAGE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+");
     private static History instance;
+    static volatile boolean storageUnavailable;
 
-    private History(Context c) { super(c, "observations.db", null, 1); }
+    private final Context ctx;
+    private History(Context c) { super(c, "observations.db", null, 2); ctx=c.getApplicationContext(); }
+    @Override public void onConfigure(SQLiteDatabase db){
+        super.onConfigure(db);
+        try(Cursor cursor=db.rawQuery("PRAGMA secure_delete=ON",null)){cursor.moveToFirst();}
+    }
     static synchronized History get(Context c) {
         if (instance == null) instance = new History(c.getApplicationContext());
         return instance;
@@ -32,7 +38,34 @@ public final class History extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX stream_idx ON observations(stream,at)");
         db.execSQL("CREATE INDEX time_idx ON observations(at)");
     }
-    @Override public void onUpgrade(SQLiteDatabase db,int old,int next) { throw new IllegalStateException("Versión incompatible"); }
+    @Override public void onUpgrade(SQLiteDatabase db,int old,int next) {
+        if(old!=1||next!=2)throw new IllegalStateException("Versión incompatible");
+        String after="";
+        while(true){
+            ArrayList<ContentValues> batch=new ArrayList<>();
+            try(Cursor cursor=db.query(TABLE,new String[]{"id","topic","sender","body"},"id>?",new String[]{after},null,null,"id","128")){
+                while(cursor.moveToNext()){
+                    ContentValues v=new ContentValues();after=cursor.getString(0);v.put("id",after);
+                    v.put("topic",cursor.getString(1));v.put("sender",cursor.getString(2));v.put("body",cursor.getString(3));batch.add(v);
+                }
+            }
+            if(batch.isEmpty())break;
+            for(ContentValues v:batch){protect(ctx,v);db.update(TABLE,v,"id=?",new String[]{v.getAsString("id")});}
+        }
+    }
+    private static void protect(Context c,ContentValues v){
+        String id=v.getAsString("id");
+        for(String field:new String[]{"topic","sender","body"})v.put(field,Vault.text(c,v.getAsString(field),"history:"+id+":"+field));
+    }
+    private static JSONObject row(Context c,Cursor cursor)throws JSONException{
+        JSONObject r=new JSONObject();String id=cursor.getString(0);
+        for(int i=0;i<COLUMNS.length;i++){
+            if(i>=8)r.put(COLUMNS[i],cursor.getLong(i));
+            else if(i>=4&&i<=6)r.put(COLUMNS[i],Vault.reveal(c,cursor.getString(i),"history:"+id+":"+COLUMNS[i]));
+            else r.put(COLUMNS[i],cursor.getString(i));
+        }
+        return r;
+    }
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("capture", Context.MODE_PRIVATE); }
     static Set<String> allowed(Context c) { return new TreeSet<>(prefs(c).getStringSet("apps",Collections.emptySet())); }
     static boolean granted(Context c) {
@@ -62,6 +95,7 @@ public final class History extends SQLiteOpenHelper {
     }
     public static String status(Context c) {
         if(!granted(c)) return "Sin acceso a notificaciones";
+        if(storageUnavailable) return "Almacenamiento local no disponible";
         if(!prefs(c).getBoolean("active",false)) return "Captura pausada";
         if(allowed(c).isEmpty()) return "Sin aplicaciones seleccionadas";
         if(!CaptureService.visible(c)) return "Indicador de captura deshabilitado";
@@ -70,7 +104,10 @@ public final class History extends SQLiteOpenHelper {
     static String uuid() { return UUID.randomUUID().toString(); }
     static int days(Context c) { return prefs(c).getInt("days",30); }
     static long cutoff(Context c) { return System.currentTimeMillis()-days(c)*DAY; }
-    static void prune(Context c) { get(c).getWritableDatabase().delete(TABLE,"at < ?",new String[]{""+cutoff(c)}); }
+    static void prune(Context c) {
+        try{get(c).getWritableDatabase().delete(TABLE,"at < ?",new String[]{""+cutoff(c)});}
+        catch(RuntimeException e){storageUnavailable=true;throw e;}
+    }
     static int[] dashboardCounts(Context c) {
         prune(c);
 
@@ -110,31 +147,63 @@ public final class History extends SQLiteOpenHelper {
         v.put("id",uuid()); v.put("stream",stream); v.put("pkg",pkg); v.put("source",source);
         v.put("topic",topic); v.put("sender",sender); v.put("body",body); v.put("kind",kind);
         v.put("at",System.currentTimeMillis()); v.put("sent",Math.max(0,sent)); v.put("linked",linked?1:0);
-        get(c).getWritableDatabase().insertOrThrow(TABLE,null,v);
+        try{
+            protect(c,v);
+            get(c).getWritableDatabase().insertOrThrow(TABLE,null,v);
+            storageUnavailable=false;
+        }catch(RuntimeException e){storageUnavailable=true;throw e;}
     }
     static JSONArray query(Context c,String clause,String[] args,String limit) throws JSONException {
         prune(c);
         JSONArray rows=new JSONArray();
         try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,clause,args,null,null,"at DESC, rowid DESC",limit)) {
-            while(cursor.moveToNext()) {
-                JSONObject r=new JSONObject();
-                for(int i=0;i<COLUMNS.length;i++)
-                    r.put(COLUMNS[i], i>=8 ? (Object)cursor.getLong(i) : cursor.getString(i));
-                rows.put(r);
-            }
+            while(cursor.moveToNext())rows.put(row(c,cursor));
         }
         return rows;
     }
-    static JSONArray queryGroups(Context c,String where,String[] args,int offset) throws JSONException {
-        prune(c);
-        JSONArray rows=new JSONArray();
-        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,
-            new String[]{"pkg","topic","COUNT(*) AS n","MAX(at) AS last"},
-            where,args,"pkg,topic",null,"last DESC, pkg, topic","41 OFFSET "+Math.max(0,offset))) {
-            while(cursor.moveToNext()) rows.put(new JSONObject().put("pkg",cursor.getString(0))
-                .put("topic",cursor.getString(1)).put("n",cursor.getLong(2)).put("at",cursor.getLong(3)));
+    static JSONArray search(Context c,String term,String pkg,long since,String kind,boolean grouped,int offset)throws JSONException{
+        prune(c);JSONArray result=new JSONArray();
+        String needle=term.toLowerCase(Locale.ROOT);
+        LinkedHashMap<String,JSONObject> groups=new LinkedHashMap<>();
+        int skipped=0;
+        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,
+             "(?='' OR pkg=?) AND at>=? AND (?='' OR kind=?)",
+             new String[]{pkg,pkg,Long.toString(since),kind,kind},null,null,"at DESC, rowid DESC")){
+            while(cursor.moveToNext()){
+                JSONObject r=row(c,cursor);
+                if(!needle.isEmpty()&&!r.getString("body").toLowerCase(Locale.ROOT).contains(needle)
+                     &&!r.getString("topic").toLowerCase(Locale.ROOT).contains(needle)
+                     &&!r.getString("sender").toLowerCase(Locale.ROOT).contains(needle))continue;
+                if(grouped){
+                    String key=r.getString("pkg")+"\n"+r.getString("topic");
+                    JSONObject group=groups.get(key);
+                    if(group==null)groups.put(key,new JSONObject().put("pkg",r.getString("pkg"))
+                        .put("topic",r.getString("topic")).put("n",1).put("at",r.getLong("at")));
+                    else group.put("n",group.getLong("n")+1);
+                }else{
+                    if(skipped++<offset)continue;
+                    result.put(r);if(result.length()>=41)break;
+                }
+            }
         }
-        return rows;
+        if(grouped)for(JSONObject group:groups.values()){
+            if(skipped++<offset)continue;result.put(group);if(result.length()>=41)break;
+        }
+        return result;
+    }
+    static JSONArray sequence(Context c,String pkg,String key,boolean group,int offset)throws JSONException{
+        prune(c);JSONArray result=new JSONArray();int skipped=0;
+        String sql=group?"pkg=?":"pkg=? AND stream=?";
+        String[] args=group?new String[]{pkg}:new String[]{pkg,key};
+        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,sql,args,null,null,"at DESC, rowid DESC")){
+            while(cursor.moveToNext()){
+                JSONObject r=row(c,cursor);
+                if(group&&!r.getString("topic").equals(key))continue;
+                if(skipped++<offset)continue;
+                result.put(r);if(result.length()>=41)break;
+            }
+        }
+        return result;
     }
     public static JSONArray exportRows(Context c) throws JSONException { return query(c,null,null,"5000"); }
     public static String backupLabel(JSONObject row) {
@@ -204,6 +273,7 @@ public final class History extends SQLiteOpenHelper {
                 JSONObject r=rows.getJSONObject(i);
                 ContentValues v=validate(r);
                 if(r.getLong("at")<cutoff(c) || sensitive(r.getString("topic"),r.getString("body"),r.getString("sender")) || excluded(c,r.getString("topic"),r.getString("sender"))) continue;
+                protect(c,v);
                 if(db.insertWithOnConflict(TABLE,null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1) inserted++;
             }
             db.setTransactionSuccessful();
