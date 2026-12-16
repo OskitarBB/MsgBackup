@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_by_title">Agrupar por título visible</string>
+    <string name="media_list">Lista</string>
+    <string name="media_grid">Cuadrícula</string>
+    <plurals name="observation_count">
+        <item quantity="one">%d observación</item>
+        <item quantity="other">%d observaciones</item>
+    </plurals>
+</resources>

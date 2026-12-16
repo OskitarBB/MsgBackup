@@ -15,14 +15,15 @@ import org.json.*;
 public final class HistoryScreen {
     private static final ExecutorService reads=Executors.newSingleThreadExecutor();
     private static TextView text(Activity a,LinearLayout p,String s,int size) {
-        TextView v=new TextView(a); v.setText(s); v.setTextSize(size);
-        v.setPadding(0,8,0,8); p.addView(v); return v;
+        Design d=new Design(a);TextView t=d.text(s,size,size>=19?d.ink:d.muted,size>=19);d.add(p,t,10);return t;
     }
-    private static void button(Activity a,LinearLayout p,String label,Runnable action) {
-        Button b=new Button(a); b.setAllCaps(false); b.setText(label); b.setOnClickListener(v->action.run()); p.addView(b);
+    private static void button(Activity a,LinearLayout p,String title,Runnable action) {
+        Design d=new Design(a);boolean destructive=title.startsWith("Eliminar");
+        boolean primary=title.equals("Activar captura")||title.equals("Aplicar filtros")||title.equals("Guardar exclusiones");
+        d.add(p,d.button(title,primary,destructive,v->action.run()),8);
     }
     private static EditText input(Activity a,LinearLayout p,String hint,String value) {
-        EditText e=new EditText(a); e.setSingleLine(true); e.setHint(hint); e.setText(value); p.addView(e); return e;
+        Design d=new Design(a);EditText e=d.field(hint,value,true);d.add(p,e,8);return e;
     }
     private static void notice(Activity a,String s){Toast.makeText(a,s,Toast.LENGTH_LONG).show();}
     private static void confirm(Activity a,String msg,Runnable action) {
@@ -35,9 +36,9 @@ public final class HistoryScreen {
     public static void privacy(Activity a,LinearLayout p) {
         p.removeAllViews();
         CaptureService.createChannel(a);
-        text(a,p,"Privacidad y captura",26);
-        text(a,p,instructions(),16);
-        text(a,p,History.status(a),18);
+        Design ui=new Design(a); LinearLayout statusCard=ui.card(p);
+        eventHeader(a,statusCard,"Estado de captura",History.status(a),R.drawable.mb_shield,ui.accent,ui.soft);
+        ui.note(statusCard,instructions());
         button(a,p,"Acceso a notificaciones en Android",()->{
             try { a.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); }
             catch(ActivityNotFoundException e){notice(a,"Abre Ajustes de Android y busca Acceso a notificaciones.");}
@@ -59,7 +60,7 @@ public final class HistoryScreen {
             }
             prefs.edit().putBoolean("active",!active).apply(); privacy(a,p);
         });
-        text(a,p,"Aplicaciones autorizadas",20);
+        ui.section(p,"Aplicaciones autorizadas");
         Set<String> allowed=History.allowed(a);
         text(a,p,allowed.isEmpty()?"Ninguna seleccionada":android.text.TextUtils.join("\n",allowed),15);
         button(a,p,"Elegir aplicaciones",()->chooseApps(a,p));
@@ -73,12 +74,11 @@ public final class HistoryScreen {
                 prefs.edit().putStringSet("apps",next).apply(); privacy(a,p);
             }).show();
         });
-        text(a,p,"Conversaciones excluidas",20);
+        ui.section(p,"Conversaciones excluidas");
         text(a,p,"Escribe un nombre o fragmento por línea. Se compara con el título y el remitente visibles.",15);
-        EditText excluded=new EditText(a); excluded.setMinLines(2); excluded.setGravity(Gravity.TOP);
-        excluded.setText(prefs.getString("excluded","")); excluded.setHint("Nombre visible"); p.addView(excluded);
+        EditText excluded=ui.field("Nombre visible",prefs.getString("excluded",""),false); excluded.setMinLines(2); excluded.setGravity(Gravity.TOP); ui.add(p,excluded,8);
         button(a,p,"Guardar exclusiones",()->{prefs.edit().putString("excluded",excluded.getText().toString()).apply();notice(a,"Exclusiones guardadas.");});
-        text(a,p,"Retención del historial",20);
+        ui.section(p,"Retención del historial");
         button(a,p,"Conservar "+History.days(a)+" días",()->{
             int[] days={1,7,30,90,365};
             new AlertDialog.Builder(a).setTitle("Conservar registros durante").setItems(new String[]{"1 día","7 días","30 días","90 días","365 días"},(d,w)->{
@@ -106,42 +106,81 @@ public final class HistoryScreen {
             History.prefs(a).edit().putStringSet("apps",selected).apply();privacy(a,p);
         }).show();
     }
-    public static void history(Activity a,LinearLayout p){ show(a,p,"","",0,0); }
-    private static void show(Activity a,LinearLayout p,String term,String pkg,int period,int offset) {
-        p.removeAllViews(); text(a,p,"Historial",26);
-        EditText search=input(a,p,"Buscar texto, remitente o conversación",term);
-        EditText source=input(a,p,"Identificador de aplicación",pkg);
+    public static void history(Activity a,LinearLayout p){ show(a,p,"","",0,0,true,0); }
+    private static void show(Activity a,LinearLayout p,String term,String pkg,int period,int kind,boolean grouped,int offset) {
+        p.removeAllViews(); Design d=new Design(a);
+        LinearLayout filters=d.card(p);
+        EditText search=input(a,filters,"Buscar texto, remitente o conversación",term);
+        EditText source=input(a,filters,"Identificador de aplicación",pkg);
         int[] days={0,1,7,30};
-        Spinner date=new Spinner(a);
-        date.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_spinner_dropdown_item,new String[]{"Todas las fechas","Últimas 24 horas","Últimos 7 días","Últimos 30 días"}));
-        date.setSelection(period);p.addView(date);
-        button(a,p,"Aplicar filtros",()->show(a,p,search.getText().toString().trim(),source.getText().toString().trim(),date.getSelectedItemPosition(),0));
-        LinearLayout list=new LinearLayout(a); list.setOrientation(LinearLayout.VERTICAL);p.addView(list);
+        String[] kinds={"",History.POST,History.MESSAGE,History.UPDATE,History.REMOVE,History.GROUP};
+        Spinner date=d.spinner(new String[]{"Todas las fechas","Últimas 24 horas","Últimos 7 días","Últimos 30 días"},period);
+        Spinner types=d.spinner(new String[]{"Todos los eventos","Notificaciones observadas","Mensajes observados","Actualizaciones","Retiradas","Resúmenes agrupados"},kind);
+        d.add(filters,date,4); d.add(filters,types,4);
+        Switch grouping=new Switch(a);grouping.setText(a.getString(R.string.group_by_title));grouping.setTextColor(d.ink);
+        grouping.setChecked(grouped);grouping.setMinHeight(d.dp(48));d.add(filters,grouping,8);
+        button(a,filters,"Aplicar filtros",()->show(a,p,search.getText().toString().trim(),source.getText().toString().trim(),
+                date.getSelectedItemPosition(),types.getSelectedItemPosition(),grouping.isChecked(),0));
+        if(grouped)d.note(p,"Agrupación por aplicación y título visible; no identifica de forma inequívoca una conversación.");
+        LinearLayout list=d.col();p.addView(list);
         reads.execute(()->{
             try {
-                String sql="(instr(lower(body),lower(?))>0 OR instr(lower(topic),lower(?))>0 OR instr(lower(sender),lower(?))>0) AND (?='' OR pkg=?) AND at>=?";
-                String[] args={term,term,term,pkg,pkg,""+(days[period]==0?0:System.currentTimeMillis()-History.DAY*days[period])};
-                JSONArray rows=History.query(a,sql,args,"41 OFFSET "+offset);
+                String sql="(instr(lower(body),lower(?))>0 OR instr(lower(topic),lower(?))>0 OR instr(lower(sender),lower(?))>0) AND (?='' OR pkg=?) AND at>=? AND (?='' OR kind=?)";
+                String[] args={term,term,term,pkg,pkg,""+(days[period]==0?0:System.currentTimeMillis()-History.DAY*days[period]),kinds[kind],kinds[kind]};
+                JSONArray rows=grouped?History.queryGroups(a,sql,args,offset):History.query(a,sql,args,"41 OFFSET "+offset);
                 a.runOnUiThread(()->{
                     if(a.isDestroyed() || list.getParent()!=p)return;
-                    if(rows.length()==0) text(a,list,"Sin registros para estos filtros. Comprueba las fuentes y el estado de captura en Privacidad.",16);
-                    if(offset>0)button(a,list,"Página anterior",()->show(a,p,term,pkg,period,offset-40));
+                    if(rows.length()==0)d.empty(list,"Sin registros","Comprueba los filtros y el estado de captura en Privacidad.");
+                    if(offset>0)button(a,list,"Página anterior",()->show(a,p,term,pkg,period,kind,grouped,offset-40));
                     for(int i=0;i<Math.min(rows.length(),40);i++) {
-                        JSONObject row=rows.optJSONObject(i);
-                        String excerpt=row.optString("body");
-                        String preview=excerpt.substring(0,Math.min(excerpt.length(),100));
-                        button(a,list,History.backupLabel(row)+(preview.isEmpty()?"":"\n"+preview),()->detail(a,p,row,()->show(a,p,term,pkg,period,offset)));
+                        JSONObject r=rows.optJSONObject(i);
+                        Runnable back=()->show(a,p,term,pkg,period,kind,grouped,offset);
+                        if(grouped) groupCard(a,list,r,()->sequence(a,p,r,back,true,0));
+                        else eventCard(a,list,r,()->detail(a,p,r,back));
                     }
-                    if(rows.length()>40)button(a,list,"Página siguiente",()->show(a,p,term,pkg,period,offset+40));
+                    if(rows.length()>40)button(a,list,"Página siguiente",()->show(a,p,term,pkg,period,kind,grouped,offset+40));
                 });
             }catch(Exception e){a.runOnUiThread(()->notice(a,"No se pudo consultar el historial."));}
         });
     }
+    private static String topic(JSONObject r){
+        String title=r.optString("topic");return title.isEmpty()?r.optString("pkg"):title;
+    }
+    private static LinearLayout eventHeader(Activity a,LinearLayout card,String title,String desc,int icon,int color,int tint){
+        Design d=new Design(a);LinearLayout row=d.row();
+        row.addView(d.badge(icon,color,tint),d.dp(44),d.dp(44));
+        LinearLayout names=d.col();names.setPadding(d.dp(12),0,d.dp(7),0);
+        names.addView(d.text(title,17,d.ink,true));names.addView(d.text(desc,13,color,false));
+        row.addView(names,new LinearLayout.LayoutParams(0,-2,1));d.add(card,row,10);return row;
+    }
+    private static void groupCard(Activity a,LinearLayout p,JSONObject r,Runnable action){
+        Design d=new Design(a);LinearLayout card=d.card(p);
+        eventHeader(a,card,topic(r),a.getResources().getQuantityString(R.plurals.observation_count,(int)r.optLong("n"),r.optLong("n")),R.drawable.mb_chat,d.accent,d.soft);
+        d.note(card,r.optString("pkg")+" · "+History.date(r.optLong("at")));
+        card.setBackground(d.ripple(d.surface,18));card.setFocusable(true);card.setOnClickListener(v->action.run());
+    }
+    private static void eventCard(Activity a,LinearLayout p,JSONObject r,Runnable action){
+        Design d=new Design(a);LinearLayout card=d.card(p);
+        String kind=r.optString("kind");int icon=R.drawable.mb_chat, color=d.accent,tint=d.soft;
+        if(History.REMOVE.equals(kind)){icon=R.drawable.mb_trash;color=d.orange;tint=d.orangeSoft;}
+        else if(History.UPDATE.equals(kind)){icon=R.drawable.mb_edit;color=d.blue;tint=d.blueSoft;}
+        else if(History.GROUP.equals(kind)){icon=R.drawable.mb_group;color=d.purple;tint=d.purpleSoft;}
+        eventHeader(a,card,topic(r),History.label(kind),icon,color,tint);
+        String body=r.optString("body");
+        if(body.isEmpty() && History.REMOVE.equals(kind))body="Aviso retirado por Android. Consulta la secuencia para ver el contenido previo observado.";
+        if(!body.isEmpty()){
+            TextView message=d.text(body,15,d.ink,false);
+            if(action!=null){message.setMaxLines(4);message.setEllipsize(android.text.TextUtils.TruncateAt.END);}
+            else message.setTextIsSelectable(true);
+            d.add(card,message,10);
+        }
+        d.note(card,History.date(r.optLong("at")));
+        if(action!=null){card.setBackground(d.ripple(d.surface,18));card.setFocusable(true);card.setOnClickListener(v->action.run());}
+    }
+
     private static void detail(Activity a,LinearLayout p,JSONObject r,Runnable back) {
         p.removeAllViews();button(a,p,"Volver al historial",back);
-        text(a,p,History.label(r.optString("kind")),24);
-        text(a,p,r.optString("topic",""),20);
-        text(a,p,r.optString("body").isEmpty()?"Sin texto visible":r.optString("body"),18).setTextIsSelectable(true);
+        eventCard(a,p,r,null);
         text(a,p,"Fuente · "+r.optString("pkg")+"\nIdentificador del aviso · "+r.optString("source")+"\nObservado · "+History.date(r.optLong("at"))+
             (r.optLong("sent")>0?"\nFecha publicada por la fuente · "+History.date(r.optLong("sent")):"")+
             (r.optString("sender").isEmpty()?"":"\nRemitente visible · "+r.optString("sender")),15);
@@ -151,7 +190,7 @@ public final class HistoryScreen {
         button(a,p,"Eliminar este registro",()->confirm(a,"¿Eliminar esta copia local?",()->{History.delete(a,r.optString("id"));back.run();}));
     }
     private static void sequence(Activity a,LinearLayout p,JSONObject r,Runnable back,boolean group,int offset) {
-        p.removeAllViews();button(a,p,"Volver al detalle",back);
+        p.removeAllViews();button(a,p,"Volver",back);
         text(a,p,group?"Misma fuente y título visible":"Secuencia de la notificación",22);
         text(a,p,"Los nombres visibles pueden coincidir. Las fechas indican cuándo MsgBackup observó cada evento.",15);
         LinearLayout list=new LinearLayout(a);list.setOrientation(LinearLayout.VERTICAL);p.addView(list);
@@ -163,7 +202,7 @@ public final class HistoryScreen {
                     if(a.isDestroyed() || list.getParent()!=p) return;
                     if(offset>0)button(a,list,"Página anterior",()->sequence(a,p,r,back,group,offset-40));
                     for(int i=0;i<Math.min(rows.length(),40);i++){
-                        JSONObject v=rows.optJSONObject(i);text(a,list,History.backupLabel(v),16);text(a,list,v.optString("body"),18).setTextIsSelectable(true);
+                        JSONObject v=rows.optJSONObject(i);eventCard(a,list,v,null);
                     }
                     if(rows.length()>40)button(a,list,"Página siguiente",()->sequence(a,p,r,back,group,offset+40));
                 });

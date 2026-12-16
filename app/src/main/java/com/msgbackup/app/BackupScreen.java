@@ -17,6 +17,7 @@ final class BackupScreen {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private final Activity host;
     private TextView status;
+    private String statusText="";
     private Button export, restore, historyButton, mediaButton;
     private JSONArray history = new JSONArray(), files = new JSONArray();
     private boolean[] records = {}, media = {};
@@ -24,48 +25,33 @@ final class BackupScreen {
     BackupScreen(Activity host) { this.host = host; }
 
     private int dp(int n) { return Math.round(host.getResources().getDisplayMetrics().density * n); }
-    private TextView text(LinearLayout l, String msg, int size) {
-        TextView t = new TextView(host);
-        t.setTextSize(size);
-        t.setText(msg);
-        t.setPadding(0,dp(5),0,dp(8));
-        l.addView(t);
-        return t;
-    }
-    private Button action(LinearLayout l, String label, Runnable handler) {
-        Button b = new Button(host);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setOnClickListener(v -> handler.run());
-        l.addView(b);
-        return b;
-    }
+    private void setStatus(String value) { statusText=value; if(status!=null)status.setText(value); }
     void invalidateInventory() { if (!busy) loaded = false; }
 
     View view() {
-        ScrollView scroll = new ScrollView(host);
-        LinearLayout list = new LinearLayout(host);
-        list.setPadding(dp(20),dp(12),dp(20),dp(24));
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(list);
-        text(list, "Copias de seguridad", 25);
-        text(list, "Elige los elementos que quieres guardar. Android te permitirá elegir el destino de la copia cifrada (.mbk). Necesitarás la misma contraseña para restaurarla.", 16);
-        historyButton = action(list, "Elegir registros", () -> choose(true));
-        mediaButton = action(list, "Elegir archivos", () -> choose(false));
-        export = action(list, "Exportar selección", () -> document(true));
-        text(list, "Restaurar una copia", 21);
-        text(list, "Se incorporan los elementos compatibles con tus reglas de privacidad y retención. Los duplicados se omiten.", 16);
-        restore = action(list, "Abrir una copia", () -> document(false));
-        status = text(list, "", 15);
+        Design d=new Design(host);ScrollView scroll=new ScrollView(host);
+        LinearLayout list=d.col();list.setPadding(dp(16),dp(4),dp(16),dp(24));scroll.addView(list);
+        LinearLayout create=d.card(list);
+        create.addView(d.badge(R.drawable.mb_backup,d.accent,d.soft),dp(48),dp(48));
+        d.section(create,"Exportar copia cifrada");
+        d.note(create,"Elige qué guardar y el destino del archivo .mbk. Necesitarás la misma contraseña para restaurarlo.");
+        historyButton=d.button("Elegir registros",false,false,v->choose(true));d.add(create,historyButton,8);
+        mediaButton=d.button("Elegir archivos",false,false,v->choose(false));d.add(create,mediaButton,12);
+        export=d.button("Exportar selección",true,false,v->document(true));d.add(create,export,0);
+        LinearLayout recovery=d.card(list);
+        recovery.addView(d.badge(R.drawable.mb_archive,d.blue,d.blueSoft),dp(48),dp(48));
+        d.section(recovery,"Restaurar una copia");
+        d.note(recovery,"Se incorporan elementos compatibles con tus reglas de privacidad y retención. Los duplicados se omiten.");
+        restore=d.button("Abrir una copia",false,false,v->document(false));d.add(recovery,restore,0);
+        LinearLayout feedback=d.card(list);status=d.text(statusText,14,d.muted,false);feedback.addView(status);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         if (!busy && !loaded) refresh("Selecciona registros o archivos para exportar.");
-        update();
-        return scroll;
+        update();return scroll;
     }
     private void refresh(String msg) {
         loaded = false;
         busy = true;
-        status.setText(R.string.backup_loading);
+        setStatus(host.getString(R.string.backup_loading));
         update();
         IO.execute(() -> {
             try {
@@ -81,15 +67,16 @@ final class BackupScreen {
         });
     }
     private void ui(Runnable task) { host.runOnUiThread(() -> { if (!host.isDestroyed() && !host.isFinishing()) task.run(); }); }
-    private void finish(String msg) { busy = false; status.setText(msg); update(); }
+    private void finish(String msg) { busy = false; setStatus(msg); update(); }
     private static int count(boolean[] checked) { int n = 0; for (boolean b : checked) if (b) n++; return n; }
     private void update() {
         historyButton.setText(host.getString(R.string.backup_select_records, count(records)));
         mediaButton.setText(host.getString(R.string.backup_select_files, count(media)));
-        historyButton.setEnabled(loaded && !busy && history.length() > 0);
-        mediaButton.setEnabled(loaded && !busy && files.length() > 0);
-        export.setEnabled(!busy && (count(records) + count(media) > 0));
-        restore.setEnabled(!busy);
+        Design d=new Design(host);
+        d.buttonState(historyButton,loaded && !busy && history.length() > 0);
+        d.buttonState(mediaButton,loaded && !busy && files.length() > 0);
+        d.buttonState(export,loaded && !busy && (count(records) + count(media) > 0));
+        d.buttonState(restore,!busy);
     }
     private void choose(boolean isHistory) {
         JSONArray src = isHistory ? history : files;
@@ -173,7 +160,7 @@ final class BackupScreen {
     }
     private void start(Uri uri, boolean create, char[] pass) {
         busy = true;
-        status.setText(create ? "Preparando y cifrando…" : "Verificando y restaurando…");
+        setStatus(create ? "Preparando y cifrando…" : "Verificando y restaurando…");
         update();
         JSONArray rows = selected(history,records), attachments = selected(files,media);
         IO.execute(() -> {

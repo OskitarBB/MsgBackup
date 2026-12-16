@@ -28,7 +28,8 @@ public final class MediaScreen {
     private boolean statuses,closed;
     private String search="",filter="Todos";
     private TextView empty;
-    private ListView list;
+    private GridView list;
+    private boolean grid=true;
     private int generation;
     public MediaScreen(Activity activity){this.activity=activity;media=new Media(activity);}
     private int dp(int n){return (int)(activity.getResources().getDisplayMetrics().density*n+0.5f);}
@@ -36,16 +37,29 @@ public final class MediaScreen {
     private TextView label(String text,int size){TextView t=new TextView(activity);t.setTextSize(size);t.setText(text);return t;}
     private void toast(String text){if(!closed) Toast.makeText(activity,text,Toast.LENGTH_LONG).show();}
     public View show(boolean statuses) {
-        this.statuses=statuses; search="";filter="Todos";
-        LinearLayout root=column(); root.setPadding(dp(14),0,dp(14),0);
-        Button add=new Button(activity);add.setAllCaps(false);add.setText(statuses?"Importar imágenes o videos":"Importar archivos");
-        add.setOnClickListener(v->pick(statuses)); root.addView(add);
-        EditText input=new EditText(activity);input.setSingleLine();input.setHint("Buscar por nombre");root.addView(input);
-        Spinner types=new Spinner(activity);String[] choices=statuses?Arrays.copyOf(FILTERS,4):FILTERS;
-        types.setAdapter(new ArrayAdapter<String>(activity,android.R.layout.simple_spinner_dropdown_item,choices));
-        types.setContentDescription("Filtrar archivos");root.addView(types,-1,dp(48));
-        empty=label("",16);empty.setGravity(Gravity.CENTER);empty.setPadding(0,dp(12),0,dp(12));root.addView(empty);
-        list=new ListView(activity);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        if(list==null || this.statuses!=statuses){search="";filter="Todos";}
+        this.statuses=statuses;
+        Design d=new Design(activity);
+        LinearLayout root=d.col();root.setPadding(dp(16),dp(4),dp(16),dp(8));
+        d.note(root,statuses?"Imágenes y videos que eliges conservar.":"Biblioteca de copias locales de tus archivos.");
+        d.add(root,d.button(statuses?"Importar imágenes o videos":"Importar archivos",true,false,v->pick(statuses)),12);
+        EditText input=d.field("Buscar por nombre",search,true);d.add(root,input,8);
+        String[] choices=statuses?Arrays.copyOf(FILTERS,4):FILTERS;
+        Spinner types=d.spinner(choices,Math.max(0,Arrays.asList(choices).indexOf(filter)));
+        types.setContentDescription("Filtrar archivos");
+        LinearLayout controls=d.row();
+        controls.addView(types,new LinearLayout.LayoutParams(0,dp(48),1));
+        Button toggle=d.button(grid?"Lista":"Cuadrícula",false,false,v->{
+            grid=!grid;list.setNumColumns(grid?2:1);
+            ((Button)v).setText(grid?R.string.media_list:R.string.media_grid);
+            refresh();
+        });
+        controls.addView(toggle,new LinearLayout.LayoutParams(-2,-2));d.add(root,controls,12);
+        empty=d.text("",15,d.muted,false);empty.setGravity(Gravity.CENTER);d.pad(empty,20);
+        empty.setBackground(d.outline(d.surface,18));d.add(root,empty,8);
+        list=new GridView(activity);list.setNumColumns(grid?2:1);list.setHorizontalSpacing(dp(10));list.setVerticalSpacing(dp(10));
+        list.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);list.setClipToPadding(false);
+        root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         list.setOnItemClickListener((p,v,pos,id)->details((Media.Item)p.getItemAtPosition(pos)));
         types.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(AdapterView<?> p){}
@@ -82,20 +96,27 @@ public final class MediaScreen {
         public Object getItem(int p){return items.get(p);}
         public long getItemId(int p){return p;}
         public View getView(int p,View reuse,ViewGroup parent){
-            Media.Item i=items.get(p);
-            LinearLayout row=reuse==null?new LinearLayout(activity):(LinearLayout)reuse;
-            row.removeAllViews();row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(0,dp(8),0,dp(8));row.setMinimumHeight(dp(64));
+            Media.Item i=items.get(p);Design d=new Design(activity);
+            LinearLayout row=grid?d.col():d.row();d.pad(row,12);
+            row.setBackground(d.ripple(d.surface,16));row.setMinimumHeight(dp(grid?140:76));
+            int res=i.mime.startsWith("image/")?R.drawable.mb_image:i.mime.startsWith("video/")?R.drawable.mb_video:
+                i.mime.startsWith("audio/")?R.drawable.mb_audio:R.drawable.mb_file;
+            ImageView icon=d.badge(res,d.accent,d.soft);
+            if(grid){row.addView(icon,-1,dp(88));}
+            else row.addView(icon,dp(52),dp(52));
             if(i.mime.startsWith("image/")){
-                ImageView icon=new ImageView(activity);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                row.addView(icon,dp(48),dp(48)); icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                icon.setPadding(0,0,0,0);icon.setScaleType(ImageView.ScaleType.CENTER_CROP);icon.setClipToOutline(true);
                 Bitmap cached=thumbs.get(i.hash);
-                if(cached!=null)icon.setImageBitmap(cached);
-                else images.execute(()->{Bitmap bm=decode(media.file(i.hash),144);if(bm!=null){
-                    thumbs.put(i.hash,bm);activity.runOnUiThread(()->{if(!closed)icon.setImageBitmap(bm);});}});
+                if(cached!=null){icon.clearColorFilter();icon.setImageBitmap(cached);}
+                else images.execute(()->{Bitmap bm=decode(media.file(i.hash),320);if(bm!=null){
+                    thumbs.put(i.hash,bm);activity.runOnUiThread(()->{if(!closed){icon.clearColorFilter();icon.setImageBitmap(bm);}});}});
             }
-            LinearLayout text=column();text.setPadding(dp(10),0,dp(4),0);TextView title=label(i.name,17);
-            title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);text.addView(title);text.addView(label(summary(i),13));
-            row.addView(text,new LinearLayout.LayoutParams(0,-2,1));return row;
+            LinearLayout titles=d.col();titles.setPadding(grid?0:dp(12),grid?dp(9):0,0,0);
+            TextView title=d.text(i.name,15,d.ink,true);
+            title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);titles.addView(title);
+            titles.addView(d.text(summary(i),12,d.muted,false));
+            if(grid)row.addView(titles,-1,-2);else row.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+            return row;
         }
     }
     private String summary(Media.Item i){

@@ -64,6 +64,7 @@ public final class History extends SQLiteOpenHelper {
         if(!granted(c)) return "Sin acceso a notificaciones";
         if(!prefs(c).getBoolean("active",false)) return "Captura pausada";
         if(allowed(c).isEmpty()) return "Sin aplicaciones seleccionadas";
+        if(!CaptureService.visible(c)) return "Indicador de captura deshabilitado";
         return CaptureService.connected ? "Captura activa" : "Esperando conexión con Android";
     }
     static String uuid() { return UUID.randomUUID().toString(); }
@@ -121,6 +122,17 @@ public final class History extends SQLiteOpenHelper {
                     r.put(COLUMNS[i], i>=8 ? (Object)cursor.getLong(i) : cursor.getString(i));
                 rows.put(r);
             }
+        }
+        return rows;
+    }
+    static JSONArray queryGroups(Context c,String where,String[] args,int offset) throws JSONException {
+        prune(c);
+        JSONArray rows=new JSONArray();
+        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,
+            new String[]{"pkg","topic","COUNT(*) AS n","MAX(at) AS last"},
+            where,args,"pkg,topic",null,"last DESC, pkg, topic","41 OFFSET "+Math.max(0,offset))) {
+            while(cursor.moveToNext()) rows.put(new JSONObject().put("pkg",cursor.getString(0))
+                .put("topic",cursor.getString(1)).put("n",cursor.getLong(2)).put("at",cursor.getLong(3)));
         }
         return rows;
     }

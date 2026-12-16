@@ -11,11 +11,12 @@ import android.widget.*;
 
 public final class MainActivity extends Activity {
     private static final int VERIFY = 16400;
+    private Design design;
     private MediaScreen media;
     private BackupScreen backup;
     private LinearLayout root, body;
     private String page = "Inicio";
-    private boolean unlocked, verifying, night;
+    private boolean unlocked, verifying, night, gated;
     private Intent pendingData;
     private int pendingRequest, pendingResult;
     private int paper, ink, muted, card, accent;
@@ -31,12 +32,8 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        paper = night ? 0xff101b22 : 0xfff1f6f4;
-        ink = night ? 0xfff1f7ee : 0xff17333b;
-        muted = night ? 0xffb4c8be : 0xff4f655f;
-        card = night ? 0xff1b2b34 : 0xffffffff;
-        accent = night ? 0xffbaf2ca : 0xff08695b;
+        design = new Design(this);
+        night=design.dark; paper=design.bg; ink=design.ink; muted=design.muted; card=design.surface; accent=design.accent;
         if (state != null) page = state.getString("page", "Inicio");
         media = new MediaScreen(this);
         backup = new BackupScreen(this);
@@ -45,7 +42,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (locked()) { gate(); if (!verifying) verify(); }
-        else { display(page); deliverPending(); }
+        else { if(root==null || gated || page.equals("Inicio") || page.equals("Privacidad")) display(page); deliverPending(); }
         clock.removeCallbacks(refresh);
         clock.post(refresh);
     }
@@ -58,9 +55,10 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putString("page",page); }
     @Override protected void onDestroy(){ media.close(); super.onDestroy(); }
     private void gate() {
-        liveStatus = null;
-        LinearLayout panel = column();
+        liveStatus = null; gated=true;
+        LinearLayout panel = column(); panel.setBackgroundColor(paper);
         panel.setGravity(Gravity.CENTER); pad(panel,24);
+        panel.addView(design.badge(R.drawable.mb_lock,accent,design.soft),dp(64),dp(64));
         panel.addView(label("Archivo protegido",26,ink,true));
         panel.addView(action("Desbloquear con Android",v -> verify()));
         setContentView(panel);
@@ -93,7 +91,7 @@ public final class MainActivity extends Activity {
         if(bold) v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));return v;
     }
     private GradientDrawable surface(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
-    private Button action(String title,View.OnClickListener click){Button b=new Button(this);b.setAllCaps(false);b.setText(title);b.setOnClickListener(click);return b;}
+    private Button action(String title,View.OnClickListener click){return design.button(title,true,false,click);}
     private LinearLayout scroll(){
         ScrollView s=new ScrollView(this);body.addView(s,-1,-1);
         LinearLayout content=column();pad(content,16);s.addView(content);return content;
@@ -101,12 +99,24 @@ public final class MainActivity extends Activity {
     private void display(String dest){
         if(locked() || isFinishing())return;
         if (!page.equals("Respaldos") && dest.equals("Respaldos")) backup.invalidateInventory();
-        page=dest; liveStatus=null;
+        page=dest; liveStatus=null; gated=false;
         root=column();root.setBackgroundColor(paper);setContentView(root);
-        TextView bar=label("MsgBackup",18,0xffdaf5df,true);
-        bar.setPadding(dp(18),dp(12),dp(18),dp(12));bar.setBackgroundColor(0xff163e39);root.addView(bar);
+        LinearLayout bar=design.row();
+        bar.setPadding(dp(18),dp(10),dp(18),dp(10));
+        bar.addView(design.badge(R.drawable.mb_archive,accent,design.soft),dp(42),dp(42));
+        TextView brand=label("MsgBackup",22,ink,true);
+        brand.setPadding(dp(12),0,0,0);
+        bar.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+        ImageView backupIcon=design.icon(R.drawable.mb_backup,accent);
+        FrameLayout target=new FrameLayout(this);
+        target.setBackground(design.ripple(design.soft,14));
+        target.addView(backupIcon,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
+        target.setContentDescription("Respaldos");target.setFocusable(true);
+        target.setOnClickListener(v->display("Respaldos"));
+        bar.addView(target,dp(48),dp(48));root.addView(bar);
         if(!page.equals("Inicio")){
-            TextView heading=label(page,26,ink,true);heading.setPadding(dp(16),dp(10),dp(16),dp(4));root.addView(heading);
+            TextView heading=label(page,27,ink,true);
+            heading.setPadding(dp(20),dp(4),dp(20),dp(8));root.addView(heading);
         }
         body=column();root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
         switch(page){
@@ -114,9 +124,10 @@ public final class MainActivity extends Activity {
             case "Archivos":case "Estados":body.addView(media.show(page.equals("Estados")),-1,-1);break;
             case "Respaldos":body.addView(backup.view(),-1,-1);break;
             case "Privacidad":{
-                LinearLayout c=scroll();HistoryScreen.privacy(this,c);
+                LinearLayout c=scroll(); LinearLayout settings=design.col(); c.addView(settings); HistoryScreen.privacy(this,settings);
+                LinearLayout lockCard=design.card(c); design.section(lockCard,"Bloqueo de la aplicación");
                 Switch s=new Switch(this);s.setText(R.string.privacy_lock);pad(s,12);
-                s.setChecked(getSharedPreferences("interface",0).getBoolean("lock",false));c.addView(s);
+                s.setChecked(getSharedPreferences("interface",0).getBoolean("lock",false));lockCard.addView(s);
                 s.setOnCheckedChangeListener((b,checked)->{
                     if(checked&&!getSystemService(KeyguardManager.class).isDeviceSecure()){
                         Toast.makeText(this,"Primero configura un PIN, patrón o contraseña en Android.",Toast.LENGTH_LONG).show();
@@ -138,13 +149,9 @@ public final class MainActivity extends Activity {
         };
 
         int[] icons = {
-            android.R.drawable.ic_menu_view,
-            android.R.drawable.ic_menu_agenda,
-            android.R.drawable.ic_menu_gallery,
-            android.R.drawable.ic_menu_camera,
-            android.R.drawable.ic_menu_manage
+            R.drawable.mb_home, R.drawable.mb_chat, R.drawable.mb_folder,
+            R.drawable.mb_image, R.drawable.mb_shield
         };
-
         for (int i = 0; i < labels.length; i++) {
 
             final String destination = labels[i];
@@ -162,7 +169,10 @@ public final class MainActivity extends Activity {
             icon.setImageResource(icons[i]);
             icon.setColorFilter(selected ? accent : muted);
 
-            tab.addView(icon, dp(24), dp(24));
+            FrameLayout marker=new FrameLayout(this);
+            marker.setBackground(surface(selected?design.soft:card,14));
+            marker.addView(icon,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
+            tab.addView(marker,dp(48),dp(32));
 
             TextView caption = label(
                 destination,
@@ -238,7 +248,7 @@ public final class MainActivity extends Activity {
             "Avisos guardados",
             "Historial",
             accent,
-            android.R.drawable.ic_menu_agenda
+            R.drawable.mb_chat
         );
 
         TextView removed = metric(
@@ -246,7 +256,7 @@ public final class MainActivity extends Activity {
             "Avisos retirados",
             "Historial",
             night ? 0xffffbd91 : 0xffa95720,
-            android.R.drawable.ic_menu_delete
+            R.drawable.mb_trash
         );
 
         TextView updates = metric(
@@ -254,7 +264,7 @@ public final class MainActivity extends Activity {
             "Actualizaciones",
             "Historial",
             night ? 0xff98baff : 0xff365eaa,
-            android.R.drawable.ic_menu_edit
+            R.drawable.mb_edit
         );
 
         TextView attachments = metric(
@@ -262,13 +272,13 @@ public final class MainActivity extends Activity {
             "Archivos",
             "Archivos",
             night ? 0xffd4b6ff : 0xff7353aa,
-            android.R.drawable.ic_menu_gallery
+            R.drawable.mb_folder
         );
 
         tile(
             c,
             "Estados",
-            "Imagenes y videos seleccionados"
+            "Imágenes y videos seleccionados"
         );
 
         tile(
@@ -296,7 +306,7 @@ public final class MainActivity extends Activity {
                 };
 
                 runOnUiThread(() -> {
-                    if (isDestroyed() || root != activeRoot) return;
+                    if (isDestroyed() || gated || root != activeRoot) return;
 
                     total.setText(formatted[0]);
                     removed.setText(formatted[1]);
@@ -321,11 +331,11 @@ public final class MainActivity extends Activity {
         LinearLayout item = column();
 
         pad(item, 15);
-        item.setBackground(surface(card, 16));
+        item.setBackground(design.ripple(card,18));
         item.setMinimumHeight(dp(118));
 
         LinearLayout.LayoutParams lp =
-            new LinearLayout.LayoutParams(0, -1, 1);
+            new LinearLayout.LayoutParams(0, -2, 1);
 
         lp.setMargins(dp(4), dp(7), dp(4), dp(7));
 
@@ -356,9 +366,12 @@ public final class MainActivity extends Activity {
     }
 
     private void tile(LinearLayout c,String name,String detail){
-        LinearLayout box=column();pad(box,14);box.setBackground(surface(card,12));box.setFocusable(true);box.setOnClickListener(v->display(name));
-        box.addView(label(name,20,ink,true));box.addView(label(detail,15,muted,false));
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);c.addView(box,lp);
+        LinearLayout box=design.row();pad(box,14);box.setBackground(design.ripple(card,16));
+        box.addView(design.badge(name.equals("Estados")?R.drawable.mb_image:R.drawable.mb_backup,accent,design.soft),dp(44),dp(44));
+        LinearLayout titles=column();titles.setPadding(dp(12),0,dp(8),0);
+        titles.addView(label(name,19,ink,true));titles.addView(label(detail,14,muted,false));
+        box.addView(titles,new LinearLayout.LayoutParams(0,-2,1));box.addView(design.icon(R.drawable.mb_chevron,muted),dp(22),dp(22));
+        box.setFocusable(true);box.setOnClickListener(v->display(name));design.add(c,box,12);
     }
     @Override public void onBackPressed(){if(!locked()&&!page.equals("Inicio"))display("Inicio");else super.onBackPressed();}
 }
