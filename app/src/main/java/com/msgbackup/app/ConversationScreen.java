@@ -189,7 +189,7 @@ final class ConversationScreen {
     }
     private void select(JSONObject r){if(deleting.contains(chatKey(r)))return;detail=true;pkg=r.optString("pkg");topic=r.optString("topic");term="";filter="Todos";limit=FIRST_CHAT;host.showChats();}
     private static final class Entry {
-        JSONObject r;final List<JSONObject> older=new ArrayList<>();
+        JSONObject r;final List<JSONObject> older=new ArrayList<>(),copies=new ArrayList<>();
         boolean confirmedEdit,confirmedDelete;
         Map<Media.Item,Boolean> files=new LinkedHashMap<>();
         Entry(JSONObject r){this.r=r;}
@@ -199,16 +199,21 @@ final class ConversationScreen {
                 List<Entry> entries=new ArrayList<>();
                 Map<String,Entry> identities=new HashMap<>();
                 Map<String,Media.Item> loadedMedia=new HashMap<>();
-                for(int i=Math.min(rows.length(),max)-1;i>=0;i--){
+                long oldestVersion=oldest(rows);
+                for(JSONObject r:History.expandVersions(host,p,t,rows,max,reader)){
+                    oldestVersion=Math.min(oldestVersion,r.optLong("at"));
                     if(Thread.currentThread().isInterrupted())throw new CancellationException();
-                    JSONObject r=rows.getJSONObject(i);String kind=r.optString("kind"),stream=r.optString("stream");
+                    String kind=r.optString("kind");
                     if(!isVisibleKind(kind))continue;
                     Entry e=new Entry(r);
                     // Correlation is a candidate, not proof of a remote edit.
-                    long sent=r.optLong("sent");String identity=stream+"\n"+sent+"\n"+r.optString("sender");
-                    Entry prior=sent>0&&History.MESSAGE.equals(kind)?identities.get(identity):null;
-                    if(prior!=null&&!r.optString("body").equals(prior.r.optString("body"))){
-                        e.older.addAll(prior.older);e.older.add(prior.r);
+                    String identity=History.versionIdentity(r);
+                    Entry prior=identity==null?null:identities.get(identity);
+                    if(prior!=null){
+                        e.older.addAll(prior.older);e.copies.addAll(prior.copies);
+                        if(!r.optString("body").equals(prior.r.optString("body")))e.older.add(prior.r);
+                        else e.copies.add(prior.r);
+
                         e.files.putAll(prior.files);e.confirmedEdit=prior.confirmedEdit;e.confirmedDelete=prior.confirmedDelete;
                         int position=entries.indexOf(prior);
                         if(position>=0)entries.set(position,e);
@@ -220,13 +225,13 @@ final class ConversationScreen {
                     }
                     e.confirmedEdit|=ChatLabels.has(host,r.optString("id"),"edited");
                     e.confirmedDelete|=ChatLabels.has(host,r.optString("id"),"deleted");
-                    if(sent>0&&History.MESSAGE.equals(kind))identities.put(identity,e);
+                    if(identity!=null)identities.put(identity,e);
                     if(!entries.contains(e))entries.add(e);
 
                 }
                 entries.removeIf(e->!matches(e,f,q));
         if(Thread.currentThread().isInterrupted())throw new CancellationException();
-        return new Page<>(entries,more,version,oldest(rows),max);
+        return new Page<>(entries,more,version,oldestVersion,max);
     }
     private void measured(boolean chat){
         final RecyclerView target=list;final long start=visibleSince;
@@ -469,7 +474,7 @@ final class ConversationScreen {
                     if(n==0)pick(r.optString("id"));
                     else new AlertDialog.Builder(host).setMessage("¿Eliminar las versiones locales de este registro? Los archivos de la biblioteca se conservan.")
                         .setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(a,b)->io.execute(()->{
-                            try{for(JSONObject previous:e.older)History.delete(host,previous.optString("id"));History.delete(host,r.optString("id"));}
+                            try{for(JSONObject previous:e.older)History.delete(host,previous.optString("id"));for(JSONObject copy:e.copies)History.delete(host,copy.optString("id"));History.delete(host,r.optString("id"));}
                             catch(Exception ex){host.runOnUiThread(()->toast("No se pudo eliminar la copia"));}
                         })).show();
                 }).show();return true;});

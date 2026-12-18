@@ -48,7 +48,10 @@ public final class History extends SQLiteOpenHelper {
     }
     @Override public void onOpen(SQLiteDatabase db){
         super.onOpen(db);
-        if(!db.isReadOnly())db.execSQL("CREATE INDEX IF NOT EXISTS package_time_idx ON observations(pkg,at)");
+        if(!db.isReadOnly()){
+            db.execSQL("CREATE INDEX IF NOT EXISTS package_time_idx ON observations(pkg,at)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS chat_sent_idx ON observations(chat_key,sent,at DESC)");
+        }
     }
     @Override public void onUpgrade(SQLiteDatabase db,int old,int next) {
         if(old<1||next>3||old>=next)throw new IllegalStateException("Versión incompatible");
@@ -272,6 +275,49 @@ public final class History extends SQLiteOpenHelper {
     static JSONArray visibleChatRows(Context c,String pkg,String topic,int limit,ReadMemo.Session memo)throws JSONException {
         return chatRowsInternal(c,pkg,topic,limit,memo,true);
     }
+    // Source timestamp and visible sender are a candidate identity, not a remote message ID.
+    static String versionIdentity(JSONObject r){
+        long sent=r.optLong("sent");
+        if(sent<=0||!MESSAGE.equals(r.optString("kind")))return null;
+        String sender=r.optString("sender");
+        String stream=sender.isEmpty()?r.optString("stream"):"";
+        if(sender.isEmpty()&&stream.isEmpty())return null;
+        return new JSONArray().put(r.optString("pkg")).put(r.optString("topic")).put(sent).put(sender).put(stream).toString();
+    }
+    static List<JSONObject> expandVersions(Context c,String pkg,String topic,JSONArray page,int max,ReadMemo.Session memo)throws JSONException{
+        List<JSONObject> result=new ArrayList<>();
+        Set<String> identities=new HashSet<>(),ids=new HashSet<>();
+        Set<Long> times=new LinkedHashSet<>();
+        for(int i=0;i<Math.min(page.length(),max);i++){
+            JSONObject r=page.getJSONObject(i);
+            result.add(r);ids.add(r.optString("id"));
+            String identity=versionIdentity(r);
+            if(identity!=null){identities.add(identity);times.add(r.optLong("sent"));}
+        }
+        if(!times.isEmpty()){
+            History helper=get(c);SQLiteDatabase db=helper.getReadableDatabase();
+            List<String> args=new ArrayList<>(Arrays.asList(chatKey(helper.indexKey(db),pkg,topic),pkg,Long.toString(cutoff(c)),MESSAGE));
+            StringBuilder clause=new StringBuilder("chat_key=? AND pkg=? AND at>=? AND kind=? AND sent IN (");
+            for(long time:times){if(args.size()>4)clause.append(',');clause.append('?');args.add(Long.toString(time));}
+            clause.append(')');
+            // Bound work and memory, including when imported records contain unusual timestamps.
+            try(Cursor cursor=db.query(TABLE,orderedColumns(),clause.toString(),args.toArray(new String[0]),null,null,"at DESC, rowid DESC","1200")){
+                while(cursor.moveToNext()){
+                    if(Thread.currentThread().isInterrupted())break;
+                    if(ids.contains(cursor.getString(0)))continue;
+                    JSONObject r=row(c,cursor,topic,memo).put("_order",cursor.getLong(COLUMNS.length));
+                    if(identities.contains(versionIdentity(r))&&ids.add(r.optString("id")))result.add(r);
+                }
+            }
+        }
+        // Stable sort: newest observation first in the source page; reverse for display.
+        result.sort((a,b)->{int cmp=Long.compare(b.optLong("at"),a.optLong("at"));return cmp!=0?cmp:Long.compare(b.optLong("_order"),a.optLong("_order"));});
+        Collections.reverse(result);
+        return result;
+    }
+    private static String[] orderedColumns(){
+        String[] cols=Arrays.copyOf(COLUMNS,COLUMNS.length+1);cols[COLUMNS.length]="rowid";return cols;
+    }
     private static JSONArray chatRowsInternal(Context c,String pkg,String topic,int limit,ReadMemo.Session memo,boolean visibleOnly)throws JSONException {
         History helper=get(c);SQLiteDatabase db=helper.getReadableDatabase();
         String key=chatKey(helper.indexKey(db),pkg,topic);
@@ -279,10 +325,12 @@ public final class History extends SQLiteOpenHelper {
         String clause=visibleOnly?VISIBLE_CHAT_CLAUSE:"chat_key=? AND pkg=? AND at>=? AND kind<>?";
         String cut=Long.toString(cutoff(c));
         String[] args=visibleOnly?new String[]{key,pkg,cut,GROUP,REMOVE}:new String[]{key,pkg,cut,GROUP};
-        try(Cursor cursor=db.query(TABLE,COLUMNS,clause,args,null,null,"at DESC, rowid DESC",Integer.toString(limit))){
+        try(Cursor cursor=db.query(TABLE,visibleOnly?orderedColumns():COLUMNS,clause,args,null,null,"at DESC, rowid DESC",Integer.toString(limit))){
             while(cursor.moveToNext()){
                 if(Thread.currentThread().isInterrupted())break;
-                result.put(row(c,cursor,topic,memo));
+                JSONObject r=row(c,cursor,topic,memo);
+                if(visibleOnly)r.put("_order",cursor.getLong(COLUMNS.length));
+                result.put(r);
             }
         }
         return result;

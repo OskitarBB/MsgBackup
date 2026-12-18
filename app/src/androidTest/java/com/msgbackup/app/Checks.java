@@ -121,6 +121,37 @@ public final class Checks extends Instrumentation {
                 .put("sent", now)
                 .put("linked", 0);
 
+            // Re-created notifications may have a different stream but retain the source timestamp.
+            String editTopic="Ensayo de versiones "+UUID.randomUUID().toString().replaceAll("[0-9-]","x");
+            JSONObject original=new JSONObject(record.toString()).put("id",UUID.randomUUID().toString())
+                .put("topic",editTopic).put("kind",History.MESSAGE).put("at",now-12*60000L).put("sent",now-12*60000L);
+            JSONObject second=new JSONObject(original.toString()).put("id",UUID.randomUUID().toString())
+                .put("stream",UUID.randomUUID().toString()).put("body","Texto revisado").put("at",now-6*60000L);
+            JSONObject third=new JSONObject(second.toString()).put("id",UUID.randomUUID().toString())
+                .put("stream",UUID.randomUUID().toString()).put("body","Texto final").put("at",now);
+            JSONObject otherSender=new JSONObject(original.toString()).put("id",UUID.randomUUID().toString())
+                .put("sender","Otro contacto").put("at",now-60000L);
+            JSONObject otherTime=new JSONObject(original.toString()).put("id",UUID.randomUUID().toString())
+                .put("sent",now-11*60000L);
+            JSONObject missing=new JSONObject(original.toString()).put("sent",0);
+            check(History.versionIdentity(original).equals(History.versionIdentity(third)),"Versions across notification lifetimes");
+            check(!History.versionIdentity(original).equals(History.versionIdentity(otherSender)),"Different senders not combined");
+            check(!History.versionIdentity(original).equals(History.versionIdentity(otherTime)),"Different source timestamps not combined");
+            check(History.versionIdentity(missing)==null,"No timestamp no candidate");
+            check(!History.versionIdentity(original).equals(History.versionIdentity(new JSONObject(original.toString()).put("topic","Otro chat"))),"Different chat not combined");
+            try{
+                History.restoreRows(c,new JSONArray().put(original).put(second).put(third).put(otherSender).put(otherTime));
+                JSONArray newest=History.visibleChatRows(c,original.optString("pkg"),editTopic,1,null);
+                List<JSONObject> expanded=History.expandVersions(c,original.optString("pkg"),editTopic,newest,1,null);
+                check(expanded.size()==3&&expanded.get(0).optString("id").equals(original.optString("id"))
+                    &&expanded.get(1).optString("id").equals(second.optString("id"))
+                    &&expanded.get(2).optString("id").equals(third.optString("id")),"Earlier versions outside page in chronological order");
+            }finally{for(JSONObject item:Arrays.asList(original,second,third,otherSender,otherTime))History.delete(c,item.optString("id"));}
+            CaptureDiagnostics.enable(c,true);
+            CaptureDiagnostics.add(c,"individual");CaptureDiagnostics.add(c,"summaryReceived");CaptureDiagnostics.add(c,"mediaUri");
+            check(CaptureDiagnostics.count(c,"individual")==1&&CaptureDiagnostics.count(c,"summaryReceived")==1&&CaptureDiagnostics.count(c,"mediaUri")==1,"New diagnostic counters");
+            CaptureDiagnostics.enable(c,false);CaptureDiagnostics.reset(c);
+
             JSONArray records = new JSONArray().put(record);
 
             check(

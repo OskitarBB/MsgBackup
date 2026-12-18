@@ -123,15 +123,17 @@ public final class CaptureService extends NotificationListenerService implements
     private void captureAttachment(String pkg,String topic,String sender,String id,Uri uri,String mime){
         // Only a URI explicitly published as message data, owned by the selected source,
         // and already readable under normal Android access checks. Never scan storage.
-        if(uri==null||mime==null||!"content".equals(uri.getScheme())||!History.prefs(this).getBoolean("capture_media",false)
-            ||!History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
+        if(uri==null||!History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
+        CaptureDiagnostics.add(this,"mediaUri");
+        if(!History.prefs(this).getBoolean("capture_media",false)){CaptureDiagnostics.add(this,"mediaOff");return;}
+        if(mime==null||!"content".equals(uri.getScheme())){CaptureDiagnostics.add(this,"mediaDenied");return;}
         try{
-            if(uri.getAuthority()==null||uri.getAuthority().equals(getPackageName()+".files"))return;
+            if(uri.getAuthority()==null||uri.getAuthority().equals(getPackageName()+".files")){CaptureDiagnostics.add(this,"mediaDenied");return;}
             ProviderInfo owner=getPackageManager().resolveContentProvider(uri.getAuthority(),0);
-            if(owner==null||!pkg.equals(owner.packageName))return;
+            if(owner==null||!pkg.equals(owner.packageName)){CaptureDiagnostics.add(this,"mediaDenied");return;}
             if(checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                 !=android.content.pm.PackageManager.PERMISSION_GRANTED)return;
-            if(!mime.matches("(?i)[a-z0-9.+_-]+/[a-z0-9.+_-]+"))return;
+                 !=android.content.pm.PackageManager.PERMISSION_GRANTED){CaptureDiagnostics.add(this,"mediaDenied");return;}
+            if(!mime.matches("(?i)[a-z0-9.+_-]+/[a-z0-9.+_-]+")){CaptureDiagnostics.add(this,"mediaDenied");return;}
             String name="Adjunto";
             try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
                 String hash=new Media(this).importStream(in,name,mime,false,System.currentTimeMillis(),false);
@@ -143,11 +145,12 @@ public final class CaptureService extends NotificationListenerService implements
     // BigPictureStyle can publish a visible bitmap even without a readable file URI.
     // This is explicitly a preview, never a claim that the original file was recovered.
     private void capturePreview(Bundle extras,String pkg,String topic,String sender,String id){
-        if(id==null||!History.prefs(this).getBoolean("capture_media",false)||
-            !History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
+        if(id==null||!History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
         try{
             Object value=extras.getParcelable(Notification.EXTRA_PICTURE);
             if(!(value instanceof Bitmap))return;
+            CaptureDiagnostics.add(this,"mediaPreview");
+            if(!History.prefs(this).getBoolean("capture_media",false)){CaptureDiagnostics.add(this,"mediaOff");return;}
             Bitmap picture=(Bitmap)value;
             if(picture.getWidth()<1||picture.getHeight()<1)return;
             float factor=Math.min(1f,1024f/Math.max(picture.getWidth(),picture.getHeight()));
@@ -193,8 +196,10 @@ public final class CaptureService extends NotificationListenerService implements
         long elapsed=SystemClock.elapsedRealtime();
         if(elapsed-lastPruneElapsed>=60000L){History.prune(this);lastPruneElapsed=elapsed;}
         boolean summary=(n.flags&Notification.FLAG_GROUP_SUMMARY)!=0;
+        CaptureDiagnostics.add(this,summary?"summaryReceived":"individual");
         Parcelable[] items=b.getParcelableArray(Notification.EXTRA_MESSAGES);
         if(!summary && items!=null && items.length>0) {
+            CaptureDiagnostics.add(this,"messageArray");
             if(items.length>100){CaptureDiagnostics.add(this,"unsupported");return;}
             Set<String> current=new HashSet<>();
             for(Parcelable item:items) {
