@@ -12,16 +12,16 @@ final class ReadMemo {
     private boolean active;
     synchronized void start(){active=true;reset();}
     synchronized void stop(){active=false;reset();}
-    synchronized void reset(){epoch++;version=LocalEvents.version();values.evictAll();}
+    synchronized void reset(){epoch++;version=LocalEvents.invalidation();values.evictAll();}
     synchronized Session session(){
-        if(version!=LocalEvents.version())reset();
+        if(version!=LocalEvents.invalidation())reset();
         return new Session(epoch,version);
     }
     synchronized int size(){return values.size();}
     final class Session {
         private final long generation,observed;
         private Session(long g,long v){generation=g;observed=v;}
-        private boolean valid(){return active&&epoch==generation&&version==observed&&LocalEvents.version()==observed;}
+        private boolean valid(){return active&&epoch==generation&&version==observed&&LocalEvents.invalidation()==observed;}
         String reveal(Context c,String value,String domain){
             String key=domain.length()+":"+domain+value;
             synchronized(ReadMemo.this){

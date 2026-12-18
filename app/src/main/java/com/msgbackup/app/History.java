@@ -222,7 +222,7 @@ public final class History extends SQLiteOpenHelper {
             db.insertOrThrow(TABLE,null,v);
             storageUnavailable=false;
             CaptureDiagnostics.add(c,REMOVE.equals(kind)?"removed":GROUP.equals(kind)?"summary":"saved");
-            LocalEvents.changed();
+            if(!REMOVE.equals(kind)&&!GROUP.equals(kind))LocalEvents.appended(pkg,topic);
             return v.getAsString("id");
         }catch(RuntimeException e){storageUnavailable=true;throw e;}
     }
@@ -267,11 +267,19 @@ public final class History extends SQLiteOpenHelper {
     private static String reveal(Context c,String value,String domain,ReadMemo.Session memo){return memo==null?Vault.reveal(c,value,domain):memo.reveal(c,value,domain);}
     static JSONArray chatRows(Context c,String pkg,String topic,int limit)throws JSONException {return chatRows(c,pkg,topic,limit,null);}
     static JSONArray chatRows(Context c,String pkg,String topic,int limit,ReadMemo.Session memo)throws JSONException {
+        return chatRowsInternal(c,pkg,topic,limit,memo,false);
+    }
+    static JSONArray visibleChatRows(Context c,String pkg,String topic,int limit,ReadMemo.Session memo)throws JSONException {
+        return chatRowsInternal(c,pkg,topic,limit,memo,true);
+    }
+    private static JSONArray chatRowsInternal(Context c,String pkg,String topic,int limit,ReadMemo.Session memo,boolean visibleOnly)throws JSONException {
         History helper=get(c);SQLiteDatabase db=helper.getReadableDatabase();
         String key=chatKey(helper.indexKey(db),pkg,topic);
         JSONArray result=new JSONArray();
-        try(Cursor cursor=db.query(TABLE,COLUMNS,"chat_key=? AND pkg=? AND at>=? AND kind<>?",
-            new String[]{key,pkg,Long.toString(cutoff(c)),GROUP},null,null,"at DESC, rowid DESC",Integer.toString(limit))){
+        String clause=visibleOnly?VISIBLE_CHAT_CLAUSE:"chat_key=? AND pkg=? AND at>=? AND kind<>?";
+        String cut=Long.toString(cutoff(c));
+        String[] args=visibleOnly?new String[]{key,pkg,cut,GROUP,REMOVE}:new String[]{key,pkg,cut,GROUP};
+        try(Cursor cursor=db.query(TABLE,COLUMNS,clause,args,null,null,"at DESC, rowid DESC",Integer.toString(limit))){
             while(cursor.moveToNext()){
                 if(Thread.currentThread().isInterrupted())break;
                 result.put(row(c,cursor,topic,memo));
@@ -279,15 +287,16 @@ public final class History extends SQLiteOpenHelper {
         }
         return result;
     }
+    static final String CHAT_LIST_SQL="SELECT "+String.join(",",COLUMNS)+" FROM observations o WHERE o.at>=? AND o.kind<>? AND o.kind<>? "+
+            "AND NOT EXISTS(SELECT 1 FROM observations i WHERE i.chat_key=o.chat_key AND i.at>=? AND i.kind<>? AND i.kind<>? "+
+            "AND (i.at>o.at OR (i.at=o.at AND i.rowid>o.rowid))) ORDER BY o.at DESC,o.rowid DESC LIMIT ?";
+    static final String VISIBLE_CHAT_CLAUSE="chat_key=? AND pkg=? AND at>=? AND kind<>? AND kind<>?";
     static JSONArray chatList(Context c)throws JSONException{return chatList(c,200);}
     static JSONArray chatList(Context c,int limit)throws JSONException{return chatList(c,limit,null);}
     static JSONArray chatList(Context c,int limit,ReadMemo.Session memo)throws JSONException{
         JSONArray result=new JSONArray();
         String cut=Long.toString(cutoff(c));
-        String query="SELECT "+String.join(",",COLUMNS)+" FROM observations o WHERE o.at>=? AND o.kind<>? AND o.kind<>? "+
-            "AND NOT EXISTS(SELECT 1 FROM observations i WHERE i.chat_key=o.chat_key AND i.at>=? AND i.kind<>? AND i.kind<>? "+
-            "AND (i.at>o.at OR (i.at=o.at AND i.rowid>o.rowid))) ORDER BY o.at DESC,o.rowid DESC LIMIT ?";
-        try(Cursor cursor=get(c).getReadableDatabase().rawQuery(query,new String[]{cut,REMOVE,GROUP,cut,REMOVE,GROUP,Integer.toString(Math.max(1,Math.min(201,limit)))})){
+        try(Cursor cursor=get(c).getReadableDatabase().rawQuery(CHAT_LIST_SQL,new String[]{cut,REMOVE,GROUP,cut,REMOVE,GROUP,Integer.toString(Math.max(1,Math.min(201,limit)))})){
             while(cursor.moveToNext()){
                 if(Thread.currentThread().isInterrupted())break;
                 String id=cursor.getString(0);

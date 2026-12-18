@@ -20,6 +20,7 @@ public final class CaptureService extends NotificationListenerService implements
     private HandlerThread worker;
     private Handler handler;
     private volatile int generation;
+    private long lastPruneElapsed=-60000L;
     private final LinkedHashMap<String,Stream> streams=new LinkedHashMap<String,Stream>(32,.75f,true) {
         protected boolean removeEldestEntry(Map.Entry<String,Stream> e){return size()>256;}
     };
@@ -189,7 +190,8 @@ public final class CaptureService extends NotificationListenerService implements
         if(s==null || !s.topic.equals(topic)) {
             s=new Stream(); s.topic=topic; streams.put(key,s);
         }
-        History.prune(this);
+        long elapsed=SystemClock.elapsedRealtime();
+        if(elapsed-lastPruneElapsed>=60000L){History.prune(this);lastPruneElapsed=elapsed;}
         boolean summary=(n.flags&Notification.FLAG_GROUP_SUMMARY)!=0;
         Parcelable[] items=b.getParcelableArray(Notification.EXTRA_MESSAGES);
         if(!summary && items!=null && items.length>0) {

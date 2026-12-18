@@ -15,6 +15,7 @@ import org.json.*;
 public final class Checks extends Instrumentation {
 
     private int passed;
+    private final StringBuilder stressSummary=new StringBuilder();
 
     @Override
     public void onCreate(Bundle arguments) {
@@ -27,6 +28,51 @@ public final class Checks extends Instrumentation {
             throw new AssertionError(name);
         }
         passed++;
+    }
+
+    private void stressSql(){
+        try(android.database.sqlite.SQLiteDatabase db=android.database.sqlite.SQLiteDatabase.create(null)){
+            db.execSQL("CREATE TABLE observations(id TEXT PRIMARY KEY,stream TEXT,pkg TEXT,source TEXT,topic TEXT,sender TEXT,body TEXT,kind TEXT,at INTEGER,sent INTEGER,linked INTEGER,chat_key TEXT)");
+            db.execSQL("CREATE INDEX chat_time_idx ON observations(chat_key,at DESC)");
+            db.execSQL("CREATE INDEX time_idx ON observations(at)");
+            db.execSQL("CREATE INDEX package_time_idx ON observations(pkg,at)");
+            Map<String,Integer> latest=new HashMap<>();
+            int prev=0;
+            try(android.database.sqlite.SQLiteStatement ins=db.compileStatement("INSERT INTO observations VALUES(?, '', 'com.msgbackup.fixture', '42', '', '', '', ?, ?, 0, 0, ?)")){
+                for(int size:new int[]{1000,10000,50000}){
+                    db.beginTransaction();
+                    try{
+                        for(int i=prev+1;i<=size;i++){
+                            String key="chat"+(i%100),kind=i%13==0?History.REMOVE:i%17==0?History.GROUP:History.MESSAGE;
+                            ins.bindString(1,"qa-"+i);ins.bindString(2,kind);ins.bindLong(3,i);ins.bindString(4,key);ins.executeInsert();
+                            if(!History.REMOVE.equals(kind)&&!History.GROUP.equals(kind))latest.put(key,i);
+                        }
+                        db.setTransactionSuccessful();
+                    }finally{db.endTransaction();}
+                    prev=size;
+                    List<Integer> expected=new ArrayList<>(latest.values());expected.sort(Collections.reverseOrder());
+                    long start=android.os.SystemClock.elapsedRealtimeNanos();
+                    boolean home=true;int n=0;
+                    try(android.database.Cursor cur=db.rawQuery(History.CHAT_LIST_SQL,new String[]{"0",History.REMOVE,History.GROUP,"0",History.REMOVE,History.GROUP,"17"})){
+                        while(cur.moveToNext()){if(n>=17||cur.getLong(8)!=expected.get(n))home=false;n++;}
+                    }
+                    long homeUs=(android.os.SystemClock.elapsedRealtimeNanos()-start)/1000;
+                    boolean chat=true;int count=0;long last=Long.MAX_VALUE;
+                    start=android.os.SystemClock.elapsedRealtimeNanos();
+                    try(android.database.Cursor cur=db.query("observations",History.COLUMNS,History.VISIBLE_CHAT_CLAUSE,
+                        new String[]{"chat1","com.msgbackup.fixture","0",History.GROUP,History.REMOVE},null,null,"at DESC, rowid DESC","13")){
+                        while(cur.moveToNext()){
+                            long at=cur.getLong(8);if(at>=last||at%100!=1||at%13==0||at%17==0)chat=false;
+                            last=at;count++;
+                        }
+                    }
+                    long chatUs=(android.os.SystemClock.elapsedRealtimeNanos()-start)/1000;
+                    check(home&&n==17&&chat&&count==Math.min(13,(int)android.database.DatabaseUtils.queryNumEntries(db,"observations",History.VISIBLE_CHAT_CLAUSE,new String[]{"chat1","com.msgbackup.fixture","0",History.GROUP,History.REMOVE})),
+                        "Indexed synthetic stress "+size);
+                    stressSummary.append("STRESS_SQL ").append(size).append(" rows; home=").append(homeUs).append(" us; chat=").append(chatUs).append(" us\n");
+                }
+            }
+        }
     }
 
     @Override
@@ -123,6 +169,34 @@ public final class Checks extends Instrumentation {
             for(int k=0;k<memoRows.length();k++)if(id.equals(memoRows.getJSONObject(k).getString("id")))sameRow=record.getString("body").equals(memoRows.getJSONObject(k).getString("body"));
             check(sameRow,"Memo-backed chat query returns original content");
             memo.stop();
+            // Append-only changes preserve the authenticated memo but invalidate page snapshots.
+            memo.start();
+            ReadMemo.Session appendReader=memo.session();appendReader.reveal(c,cipher,"qa:one");
+            long beforeAppend=LocalEvents.version();int bytesBeforeAppend=memo.size();
+            LocalEvents.appended("com.msgbackup.fixture","QA");
+            check(LocalEvents.version()>beforeAppend&&memo.session().reveal(c,cipher,"qa:one").equals("Texto sintético")
+                &&memo.size()==bytesBeforeAppend,"Append preserves immutable read cache");
+            memo.stop();
+            check(!ConversationScreen.isVisibleKind(History.REMOVE)&&!ConversationScreen.isVisibleKind(History.GROUP)
+                &&ConversationScreen.isVisibleKind(History.POST)&&ConversationScreen.isVisibleKind(History.MESSAGE),"Technical records excluded from chat UI");
+            String withdrawnId=UUID.randomUUID().toString();
+            JSONObject withdrawn=new JSONObject(record.toString()).put("id",withdrawnId).put("kind",History.REMOVE)
+                .put("body","").put("sender","").put("sent",0).put("linked",1);
+            try{
+                check(History.restoreRows(c,new JSONArray().put(withdrawn))==1,"Synthetic withdrawal preserved");
+                JSONArray rawChat=History.chatRows(c,record.getString("pkg"),record.getString("topic"),200);
+                JSONArray visibleChat=History.visibleChatRows(c,record.getString("pkg"),record.getString("topic"),200,null);
+                boolean rawWithdrawal=false,visibleWithdrawal=false,visibleOriginal=false;
+                for(int i=0;i<rawChat.length();i++)if(withdrawnId.equals(rawChat.getJSONObject(i).optString("id")))rawWithdrawal=true;
+                for(int i=0;i<visibleChat.length();i++){
+                    JSONObject item=visibleChat.getJSONObject(i);
+                    if(withdrawnId.equals(item.optString("id")))visibleWithdrawal=true;
+                    if(id.equals(item.optString("id")))visibleOriginal=true;
+                }
+                check(rawWithdrawal&&!visibleWithdrawal&&visibleOriginal,"Withdrawal never replaces visible message");
+                check(!ChatLabels.has(c,id,"deleted"),"Withdrawal is not deletion confirmation");
+            }finally{History.delete(c,withdrawnId);}
+            stressSql();
 
             try(android.database.sqlite.SQLiteDatabase legacy=android.database.sqlite.SQLiteDatabase.create(null)){
                 legacy.execSQL("CREATE TABLE observations(id TEXT PRIMARY KEY,stream TEXT NOT NULL,pkg TEXT NOT NULL,source TEXT NOT NULL,topic TEXT NOT NULL,sender TEXT NOT NULL,body TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,sent INTEGER NOT NULL,linked INTEGER NOT NULL)");
@@ -401,7 +475,7 @@ public final class Checks extends Instrumentation {
 
             result.putString(
                 "stream",
-                "\nMSGBACKUP_QA_OK: " + passed + " checks\n"
+                "\nMSGBACKUP_QA_OK: " + passed + " checks\n" + stressSummary
             );
 
         } catch (Throwable e) {

@@ -12,6 +12,10 @@ import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.text.DateFormat;
+import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.DiffUtil;
+import androidx.recyclerview.widget.DefaultItemAnimator;
 
 final class ConversationScreen {
     static final int PICK=5112;
@@ -29,8 +33,11 @@ final class ConversationScreen {
         @Override protected int sizeOf(String key,Bitmap b){return Math.max(1,b.getByteCount()/1024);}
     };
     private final Handler main=new Handler(Looper.getMainLooper());
-    private LinearLayout list;
-    private ScrollView scroll;
+    private RecyclerView list;
+    private LinearLayoutManager layout;
+    private Rows adapter;
+    private boolean olderLoading,olderAvailable;
+    private long imageEpoch;
     private String pkg="",topic="",term="",filter="Todos",pendingId;
     private static final int FIRST_CHAT=12,FIRST_HOME=16;
     private int limit=FIRST_CHAT,homeLimit=FIRST_HOME,revision;
@@ -63,18 +70,22 @@ final class ConversationScreen {
         if(pendingQuery!=null&&!pendingQuery.isDone()){main.postDelayed(delayed,150);return;}
         refresh();
     }
-    private final String[] types={"Todos","Texto","Ediciones y cambios","Eliminados y retirados","Imágenes","Videos","Audios","Documentos","GIFs","Stickers (WebP)","Otros archivos"};
+    private final String[] types={"Todos","Texto","Ediciones y cambios","Eliminados confirmados","Imágenes","Videos","Audios","Documentos","GIFs","Stickers (WebP)","Otros archivos"};
     ConversationScreen(MainActivity h,MediaScreen v){host=h;mediaView=v;media=new Media(h);d=new Design(h);}
     boolean isDetail(){return detail;}
     void home(){detail=false;pkg="";topic="";term="";filter="Todos";limit=FIRST_CHAT;host.showChats();}
     void changed(){revision++;if(pendingQuery!=null)pendingQuery.cancel(true);cancelWarmup();main.removeCallbacks(delayed);main.postDelayed(delayed,120);}
-    void dataChanged(boolean visible){clearPages();memo.reset();cancelWarmup();thumbs.evictAll();if(visible)changed();}
-    void pauseCache(){cacheSession++;cacheAllowed=false;clearPages();memo.stop();cancelWarmup();revision++;
+    void dataChanged(String sourcePkg,String sourceTopic,boolean visible){
+        if(sourcePkg==null){clearPages();memo.reset();cancelWarmup();thumbs.evictAll();imageEpoch++;if(visible)changed();return;}
+        cachedHome=null;cachedChats.remove(sourcePkg+"\n"+sourceTopic);
+        if(visible&&(!detail||(pkg.equals(sourcePkg)&&topic.equals(sourceTopic))))changed();
+    }
+    void pauseCache(){imageEpoch++;cacheSession++;cacheAllowed=false;clearPages();memo.stop();cancelWarmup();revision++;
         main.removeCallbacks(delayed);if(pendingQuery!=null)pendingQuery.cancel(true);
         images.getQueue().clear();thumbs.evictAll();
     }
     void resumeCache(){cacheSession++;cacheAllowed=true;memo.start();}
-    void suspend(){main.removeCallbacks(delayed);cancelWarmup();list=null;revision++;
+    void suspend(){main.removeCallbacks(delayed);cancelWarmup();if(list!=null){list.setAdapter(null);list.getRecycledViewPool().clear();}list=null;adapter=null;layout=null;olderLoading=false;olderAvailable=false;revision++;
         if(pendingQuery!=null)pendingQuery.cancel(true);
         images.getQueue().clear();
     }
@@ -146,20 +157,26 @@ final class ConversationScreen {
                     filter=types[n];activeFilter.setText(filter+" · Quitar filtro");activeFilter.setVisibility(filter.equals("Todos")?View.GONE:View.VISIBLE);dialog.dismiss();changed();
                 }).setNegativeButton("Cerrar",null).show());
         }
-        scroll=new ScrollView(host);scroll.setFillViewport(false);list=d.col();scroll.addView(list);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        list=new RecyclerView(host);layout=new LinearLayoutManager(host);layout.setStackFromEnd(detail);
+        adapter=new Rows();list.setLayoutManager(layout);list.setAdapter(adapter);
+        DefaultItemAnimator animator=new DefaultItemAnimator();animator.setSupportsChangeAnimations(false);
+        animator.setAddDuration(120);animator.setRemoveDuration(120);animator.setMoveDuration(140);list.setItemAnimator(animator);
+        list.setItemViewCacheSize(4);
+        list.addOnScrollListener(new RecyclerView.OnScrollListener(){
+            @Override public void onScrolled(RecyclerView rv,int dx,int dy){
+                if(rv==list&&detail&&dy<0&&layout.findFirstVisibleItemPosition()<=2)loadOlder();
+            }
+        });
+        root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         if(!detail&&term.isEmpty()&&fresh(cachedHome,homeLimit)){
             CaptureDiagnostics.add(host,"homeHit");drawHome(cachedHome.rows,cachedHome.more);measured(false);prefetch(cachedHome.rows);
         }else if(detail&&term.isEmpty()&&filter.equals("Todos")&&fresh(cachedChats.get(selectedKey()),limit)){
             CaptureDiagnostics.add(host,"chatHit");Page<Entry> page=cachedChats.get(selectedKey());drawChat(page.rows,page.more);measured(true);
         }else{
-            LinearLayout target=list;
+            RecyclerView target=list;
             main.postDelayed(()->{
-                if(!closed&&list==target&&target.getChildCount()==0&&cacheAllowed){
-                    ProgressBar progress=new ProgressBar(host);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(d.dp(24),d.dp(24));
-                    lp.gravity=Gravity.CENTER_HORIZONTAL;lp.topMargin=d.dp(24);
-                    progress.setContentDescription("Consultando archivo local");target.addView(progress,lp);
-                }
+                if(!closed&&list==target&&adapter.rows.isEmpty()&&cacheAllowed)
+                    adapter.replace(Collections.singletonList(new Cell("loading","loading",4,null,null)));
             },250);
             refresh();
         }
@@ -173,35 +190,28 @@ final class ConversationScreen {
     private void select(JSONObject r){if(deleting.contains(chatKey(r)))return;detail=true;pkg=r.optString("pkg");topic=r.optString("topic");term="";filter="Todos";limit=FIRST_CHAT;host.showChats();}
     private static final class Entry {
         JSONObject r;final List<JSONObject> older=new ArrayList<>();
-        boolean removed,confirmedEdit,confirmedDelete;
+        boolean confirmedEdit,confirmedDelete;
         Map<Media.Item,Boolean> files=new LinkedHashMap<>();
         Entry(JSONObject r){this.r=r;}
     }
     private Page<Entry> readChat(String p,String t,int max,String q,String f,long version,ReadMemo.Session reader)throws Exception{
-        JSONArray rows=History.chatRows(host,p,t,max+1,reader);boolean more=rows.length()>max;
-                List<Entry> entries=new ArrayList<>();Map<String,List<Entry>> streams=new HashMap<>();
+        JSONArray rows=History.visibleChatRows(host,p,t,max+1,reader);boolean more=rows.length()>max;
+                List<Entry> entries=new ArrayList<>();
                 Map<String,Entry> identities=new HashMap<>();
                 Map<String,Media.Item> loadedMedia=new HashMap<>();
                 for(int i=Math.min(rows.length(),max)-1;i>=0;i--){
                     if(Thread.currentThread().isInterrupted())throw new CancellationException();
                     JSONObject r=rows.getJSONObject(i);String kind=r.optString("kind"),stream=r.optString("stream");
-                    if(History.GROUP.equals(kind))continue;
-                    List<Entry> same=streams.computeIfAbsent(stream,k->new ArrayList<>());
-                    if(History.REMOVE.equals(kind)){
-                        if(same.size()==1)same.get(0).removed=true;
-                        else if(!same.isEmpty())entries.add(new Entry(r));
-                        continue;
-                    }
+                    if(!isVisibleKind(kind))continue;
                     Entry e=new Entry(r);
                     // Correlation is a candidate, not proof of a remote edit.
                     long sent=r.optLong("sent");String identity=stream+"\n"+sent+"\n"+r.optString("sender");
                     Entry prior=sent>0&&History.MESSAGE.equals(kind)?identities.get(identity):null;
-                    if(prior!=null&&!prior.removed&&!r.optString("body").equals(prior.r.optString("body"))){
+                    if(prior!=null&&!r.optString("body").equals(prior.r.optString("body"))){
                         e.older.addAll(prior.older);e.older.add(prior.r);
                         e.files.putAll(prior.files);e.confirmedEdit=prior.confirmedEdit;e.confirmedDelete=prior.confirmedDelete;
                         int position=entries.indexOf(prior);
                         if(position>=0)entries.set(position,e);
-                        same.remove(prior);
                     }
                     for(Map.Entry<String,Boolean> link:ChatLinks.get(host,r.optString("id")).entrySet()){
                         String hash=link.getKey();
@@ -211,7 +221,7 @@ final class ConversationScreen {
                     e.confirmedEdit|=ChatLabels.has(host,r.optString("id"),"edited");
                     e.confirmedDelete|=ChatLabels.has(host,r.optString("id"),"deleted");
                     if(sent>0&&History.MESSAGE.equals(kind))identities.put(identity,e);
-                    same.add(e);if(!entries.contains(e))entries.add(e);
+                    if(!entries.contains(e))entries.add(e);
 
                 }
                 entries.removeIf(e->!matches(e,f,q));
@@ -219,7 +229,7 @@ final class ConversationScreen {
         return new Page<>(entries,more,version,oldest(rows),max);
     }
     private void measured(boolean chat){
-        final LinearLayout target=list;final long start=visibleSince;
+        final RecyclerView target=list;final long start=visibleSince;
         target.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
             public boolean onPreDraw(){
                 if(target.getViewTreeObserver().isAlive())target.getViewTreeObserver().removeOnPreDrawListener(this);
@@ -268,7 +278,7 @@ final class ConversationScreen {
                     host.runOnUiThread(()->{if(valid(token)){
                         if(!page.fresh(History.cutoff(host))){changed();return;}
                         if(q.isEmpty()){cachedHome=page;}
-                        boolean first=list.getChildCount()==0||list.getChildAt(0) instanceof ProgressBar;
+                        boolean first=adapter.rows.isEmpty()||adapter.rows.get(0).type==4;
                         drawHome(data,more);if(first)measured(false);
                         if(q.isEmpty())prefetch(data);
                     }});
@@ -278,12 +288,12 @@ final class ConversationScreen {
                     host.runOnUiThread(()->{if(valid(token)){
                         if(!page.fresh(History.cutoff(host))){changed();return;}
                         if(q.isEmpty()&&f.equals("Todos")&&max==FIRST_CHAT)cachedChats.put(selectedKey(),page);
-                        boolean first=list.getChildCount()==0||list.getChildAt(0) instanceof ProgressBar;
+                        boolean first=adapter.rows.isEmpty()||adapter.rows.get(0).type==4;
                         drawChat(page.rows,page.more);if(first)measured(true);
                     }});
                 }
             }catch(CancellationException ignored){}catch(Exception e){
-                if(!Thread.currentThread().isInterrupted())host.runOnUiThread(()->{if(valid(token)){list.removeAllViews();d.empty(list,"No se pudo consultar","Revisa el almacenamiento local.");}});
+                if(!Thread.currentThread().isInterrupted())host.runOnUiThread(()->{if(valid(token)){olderLoading=false;adapter.replace(Collections.singletonList(new Cell("error","error",5,null,null)));}});
             }
         });
     }
@@ -295,7 +305,7 @@ final class ConversationScreen {
         if(!text.toString().toLowerCase(Locale.ROOT).contains(q))return false;
         if(f.equals("Todos"))return true;
         if(f.equals("Ediciones y cambios"))return e.confirmedEdit||!e.older.isEmpty()||History.UPDATE.equals(e.r.optString("kind"));
-        if(f.equals("Eliminados y retirados"))return e.confirmedDelete||e.removed||History.REMOVE.equals(e.r.optString("kind"));
+        if(f.equals("Eliminados confirmados"))return e.confirmedDelete;
         if(f.equals("Texto"))return !e.r.optString("body").isEmpty()&&e.files.isEmpty();
         for(Media.Item m:e.files.keySet()){
             if(f.equals("GIFs")&&m.mime.equals("image/gif")||f.equals("Stickers (WebP)")&&m.mime.equals("image/webp")
@@ -304,29 +314,93 @@ final class ConversationScreen {
                 ||f.equals("Otros archivos")&&Media.kind(m.mime).equals("Comprimidos"))return true;
         }return false;
     }
+    static boolean isVisibleKind(String kind){return !History.REMOVE.equals(kind)&&!History.GROUP.equals(kind);}
+    private static final class Cell{
+        final String key,signature;final int type;final JSONObject home;final Entry entry;
+        Cell(String k,String sig,int t,JSONObject h,Entry e){key=k;signature=sig;type=t;home=h;entry=e;}
+    }
+    private final class Holder extends RecyclerView.ViewHolder{
+        final LinearLayout column;
+        Holder(LinearLayout v){super(v);column=v;}
+    }
+    private final class Rows extends RecyclerView.Adapter<Holder>{
+        List<Cell> rows=Collections.emptyList();
+        @Override public int getItemCount(){return rows.size();}
+        @Override public int getItemViewType(int pos){return rows.get(pos).type;}
+        @Override public Holder onCreateViewHolder(android.view.ViewGroup parent,int type){
+            LinearLayout v=d.col();v.setLayoutParams(new RecyclerView.LayoutParams(-1,-2));return new Holder(v);
+        }
+        @Override public void onBindViewHolder(Holder h,int pos){
+            h.column.removeAllViews();Cell c=rows.get(pos);
+            switch(c.type){
+                case 0: d.add(h.column,homeRow(c.home),6);break;
+                case 1: {TextView stamp=d.text(c.signature,12,d.muted,true);stamp.setGravity(Gravity.CENTER);d.add(h.column,stamp,10);break;}
+                case 2: {LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,0,d.dp(24),d.dp(10));h.column.addView(bubble(c.entry),lp);break;}
+                case 3: d.add(h.column,d.button(c.signature,false,false,v->{if(detail)loadOlder();else{homeLimit=Math.min(200,homeLimit+30);changed();}}),8);break;
+                case 4: {ProgressBar p=new ProgressBar(host);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(d.dp(24),d.dp(24));lp.gravity=Gravity.CENTER_HORIZONTAL;lp.topMargin=d.dp(24);p.setContentDescription("Consultando archivo local");h.column.addView(p,lp);break;}
+                case 5: d.empty(h.column,"No se pudo consultar","Revisa el almacenamiento local.");break;
+                case 6: d.empty(h.column,detail?"Sin coincidencias":"Aún no hay conversaciones",detail?"Prueba otro filtro o busca un texto diferente.":"Los mensajes visibles de tus fuentes autorizadas aparecerán aquí.");break;
+                case 7: {TextView note=d.text(c.signature,12,d.muted,false);note.setGravity(Gravity.CENTER);d.add(h.column,note,8);break;}
+            }
+        }
+        @Override public void onViewRecycled(Holder h){h.column.removeAllViews();super.onViewRecycled(h);}
+        int find(String key){for(int i=0;i<rows.size();i++)if(rows.get(i).key.equals(key))return i;return -1;}
+        boolean replace(List<Cell> next){
+            List<Cell> previous=rows;
+            boolean same=previous.size()==next.size();
+            if(same)for(int i=0;i<next.size();i++){
+                Cell a=previous.get(i),b=next.get(i);
+                if(a.type!=b.type||!a.key.equals(b.key)||!a.signature.equals(b.signature)){same=false;break;}
+            }
+            if(same){rows=next;return false;}
+            DiffUtil.DiffResult diff=DiffUtil.calculateDiff(new DiffUtil.Callback(){
+                public int getOldListSize(){return previous.size();}
+                public int getNewListSize(){return next.size();}
+                public boolean areItemsTheSame(int a,int b){Cell x=previous.get(a),y=next.get(b);return x.type==y.type&&x.key.equals(y.key);}
+                public boolean areContentsTheSame(int a,int b){return previous.get(a).signature.equals(next.get(b).signature);}
+            });
+            rows=next;diff.dispatchUpdatesTo(this);return true;
+        }
+    }
+    private void displayCells(List<Cell> next,boolean chat){
+        if(adapter==null||layout==null)return;
+        int first=layout.findFirstVisibleItemPosition();
+        String anchor=first>=0&&first<adapter.rows.size()?adapter.rows.get(first).key:null;
+        View firstView=first>=0?layout.findViewByPosition(first):null;
+        int offset=firstView==null?0:layout.getDecoratedTop(firstView)-list.getPaddingTop();
+        boolean bottom=chat&&!olderLoading&&(adapter.rows.isEmpty()||!list.canScrollVertically(1));
+        if(!adapter.replace(next)||next.isEmpty())return;
+        if(bottom)layout.scrollToPosition(next.size()-1);
+        else if(!chat&&first<=0)layout.scrollToPositionWithOffset(0,0);
+        else if(anchor!=null){int i=adapter.find(anchor);if(i>=0)layout.scrollToPositionWithOffset(i,offset);}
+    }
+    private void loadOlder(){
+        if(!detail||!olderAvailable||olderLoading||limit>=600)return;
+        olderLoading=true;limit=Math.min(600,limit+40);changed();
+    }
     private void drawHome(List<JSONObject> rows,boolean more){
-        int y=scroll.getScrollY();list.removeAllViews();
-        if(rows.isEmpty())d.empty(list,"Aún no hay conversaciones","Los mensajes visibles de tus fuentes autorizadas aparecerán aquí.");
-        for(JSONObject r:rows){
-            if(deleting.contains(chatKey(r)))continue;
+        List<Cell> next=new ArrayList<>();
+        for(JSONObject r:rows)if(!deleting.contains(chatKey(r)))next.add(new Cell(chatKey(r),r.toString(),0,r,null));
+        if(next.isEmpty())next.add(new Cell("empty","empty",6,null,null));
+        if(more&&homeLimit<200)next.add(new Cell("more","Cargar más chats",3,null,null));
+        displayCells(next,false);
+    }
+    private View homeRow(JSONObject r){
             LinearLayout row=d.row();d.pad(row,12);row.setBackground(d.ripple(d.surface,14));
             row.addView(initial(title(r)),d.dp(48),d.dp(48));
             LinearLayout text=d.col();text.setPadding(d.dp(12),0,d.dp(8),0);
             TextView name=d.text(title(r),17,d.ink,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);text.addView(name);
             TextView preview=d.text(r.optString("body"),14,d.muted,false);preview.setMaxLines(1);preview.setEllipsize(TextUtils.TruncateAt.END);text.addView(preview);
             text.addView(d.text(source(r.optString("pkg")),11,d.muted,false));row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
-            row.addView(d.text(previewTime(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setOnLongClickListener(v->{deleteChat(r,row);return true;});row.setFocusable(true);d.add(list,row,6);
-        }
-        if(more)d.add(list,d.button("Cargar más chats",false,false,v->{homeLimit=Math.min(200,homeLimit+30);changed();}),8);
-        ScrollView target=scroll;target.post(()->{if(!closed&&scroll==target)target.scrollTo(0,y);});
+            row.addView(d.text(previewTime(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setOnLongClickListener(v->{deleteChat(r);return true;});row.setFocusable(true);return row;
     }
-    private void deleteChat(JSONObject r,View row){
+    private void deleteChat(JSONObject r){
         new AlertDialog.Builder(host).setTitle("Eliminar chat")
             .setMessage("¿Eliminar la copia local de "+title(r)+"? Los archivos de la biblioteca y los mensajes de origen no se modifican.")
             .setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(a,b)->{
                 String key=chatKey(r);if(!deleting.add(key))return;
                 clearPages();memo.reset();cancelWarmup();revision++;
-                if(row.getParent() instanceof LinearLayout)((LinearLayout)row.getParent()).removeView(row);
+                if(adapter!=null){List<Cell> remaining=new ArrayList<>(adapter.rows);remaining.removeIf(c->c.type==0&&c.key.equals(key));displayCells(remaining,false);}
                 toast("Eliminando chat…");
                 io.execute(()->{
                     long started=SystemClock.elapsedRealtime();
@@ -346,17 +420,34 @@ final class ConversationScreen {
                 });
             }).show();
     }
+    private String entrySignature(Entry e){
+        StringBuilder sig=new StringBuilder(e.r.toString()).append(e.confirmedEdit).append(e.confirmedDelete);
+        for(JSONObject old:e.older)sig.append(old.toString());
+        if(!e.files.isEmpty())sig.append(imageEpoch);
+        for(Map.Entry<Media.Item,Boolean> file:e.files.entrySet()){
+            Media.Item m=file.getKey();sig.append(m.hash).append(m.name).append(m.mime).append(file.getValue());
+        }
+        return sig.toString();
+    }
     private void drawChat(List<Entry> entries,boolean more){
-        int oldY=scroll.getScrollY(), oldH=list.getHeight();boolean bottom=oldH==0||oldY+scroll.getHeight()>=oldH-d.dp(100);
-        images.getQueue().clear();list.removeAllViews();
-        if(more)d.add(list,d.button("Cargar mensajes anteriores",false,false,v->{limit=Math.min(limit+40,600);changed();}),8);
-        if(entries.isEmpty())d.empty(list,"Sin coincidencias","Prueba otro filtro o busca un texto diferente.");
+        olderAvailable=more&&limit<600;
+        List<Cell> next=new ArrayList<>();
+        if(olderAvailable)next.add(new Cell("older","Cargar mensajes anteriores",3,null,null));
+        else if(more)next.add(new Cell("limit","Se muestran hasta 600 registros recientes. Los demás siguen guardados.",7,null,null));
+        if(entries.isEmpty())next.add(new Cell("empty","empty",6,null,null));
         String last="";
         for(Entry e:entries){
             JSONObject r=e.r;String day=date(r.optLong("at"));
-            if(!day.equals(last)){TextView stamp=d.text(day,12,d.muted,true);stamp.setGravity(Gravity.CENTER);d.add(list,stamp,10);last=day;}
-            if(History.REMOVE.equals(r.optString("kind"))){TextView note=d.text("Notificación retirada · eliminación no confirmada",12,d.muted,false);note.setGravity(Gravity.CENTER);d.add(list,note,8);continue;}
-            LinearLayout bubble=d.col();d.pad(bubble,13);bubble.setBackground(d.shape(e.confirmedDelete||e.removed?d.dangerSoft:e.confirmedEdit||!e.older.isEmpty()?d.blueSoft:d.surface,18));
+            if(!day.equals(last)){next.add(new Cell("day:"+day,day,1,null,null));last=day;}
+            String key="record:"+r.optString("id");
+            if(!e.older.isEmpty())key="record:"+e.older.get(0).optString("id");
+            next.add(new Cell(key,entrySignature(e),2,null,e));
+        }
+        displayCells(next,true);olderLoading=false;
+    }
+    private View bubble(Entry e){
+        JSONObject r=e.r;
+            LinearLayout bubble=d.col();d.pad(bubble,13);bubble.setBackground(d.shape(e.confirmedDelete?d.dangerSoft:e.confirmedEdit||!e.older.isEmpty()?d.blueSoft:d.surface,18));
             String sender=r.optString("sender");if(!sender.isEmpty()&&!sender.equals(topic))d.add(bubble,d.text(sender,13,d.accent,true),4);
             if(!e.older.isEmpty()){
                 eventTitle(bubble,R.drawable.mb_edit,d.blue,e.confirmedEdit?"Mensaje Editado":"Posible mensaje editado");
@@ -370,7 +461,6 @@ final class ConversationScreen {
             }else if(e.confirmedEdit)eventTitle(bubble,R.drawable.mb_edit,d.blue,"Mensaje Editado");
             else if(History.UPDATE.equals(r.optString("kind")))eventTitle(bubble,R.drawable.mb_edit,d.blue,"Aviso actualizado");
             if(e.confirmedDelete)eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje Eliminado");
-            else if(e.removed){eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje conservado");d.add(bubble,d.text("El aviso desapareció; no confirma una eliminación",11,d.muted,false),4);}
             if(!r.optString("body").isEmpty())d.add(bubble,d.text(r.optString("body"),16,d.ink,false),5);
             for(Map.Entry<Media.Item,Boolean> link:e.files.entrySet())addFile(bubble,link.getKey(),link.getValue());
             TextView timestamp=d.text(time(r.optLong("at")),11,d.muted,false);timestamp.setGravity(Gravity.END);bubble.addView(timestamp);
@@ -387,9 +477,7 @@ final class ConversationScreen {
                 d.add(bubble,d.text("El aviso no incluye un archivo disponible",12,d.muted,false),4);
                 d.add(bubble,d.button("Asociar archivo",false,false,v->pick(r.optString("id"))),2);
             }
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,0,d.dp(24),d.dp(10));list.addView(bubble,lp);
-        }
-        ScrollView target=scroll;target.post(()->{if(!closed&&scroll==target){if(bottom)target.fullScroll(View.FOCUS_DOWN);else target.scrollTo(0,oldY);}});
+        return bubble;
     }
     private void eventTitle(LinearLayout bubble,int resource,int color,String title){
         LinearLayout row=d.row();row.addView(d.icon(resource,color),d.dp(20),d.dp(20));
@@ -403,9 +491,9 @@ final class ConversationScreen {
             Bitmap ready=thumbs.get(item.hash);
             if(ready!=null)picture.setImageBitmap(ready);
             else{
-                final int token=revision;
+                final long epoch=imageEpoch,session=cacheSession;
                 images.execute(()->{Bitmap b=mediaView.thumbnail(item,480);
-                    if(b!=null)host.runOnUiThread(()->{if(valid(token)){thumbs.put(item.hash,b);picture.setImageBitmap(b);}});
+                    if(b!=null)host.runOnUiThread(()->{if(!closed&&cacheAllowed&&imageEpoch==epoch&&cacheSession==session){thumbs.put(item.hash,b);picture.setImageBitmap(b);}});
                 });
             }
         }else{

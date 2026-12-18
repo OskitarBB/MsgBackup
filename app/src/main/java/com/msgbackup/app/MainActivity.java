@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     private int pendingRequest, pendingResult;
     private int paper, ink, muted, card, accent;
     private TextView liveStatus;
-    private final Runnable chatChanged=()->{if(chats!=null)chats.dataChanged(!gated&&page.equals("Inicio"));};
+    private final LocalEvents.Listener chatChanged=(pkg,topic)->{if(chats!=null)chats.dataChanged(pkg,topic,!gated&&page.equals("Inicio"));};
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         public void run() {
@@ -42,6 +42,7 @@ public final class MainActivity extends Activity {
         chats=new ConversationScreen(this,media);chats.restore(state);
         Context storageContext=getApplicationContext();
         new Thread(()->{
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             try{
                 History.get(storageContext).getWritableDatabase();
                 new Media(storageContext).migrateAll();
@@ -122,8 +123,8 @@ public final class MainActivity extends Activity {
         boolean entering=chats.isDetail();
         display("Inicio");
         if(root!=null){
-            root.setTranslationX(dp(entering?22:-22));root.setAlpha(.92f);
-            root.animate().translationX(0).alpha(1f).setDuration(180)
+            root.setTranslationX(dp(entering?12:-12));root.setAlpha(.97f);
+            root.animate().translationX(0).alpha(1f).setDuration(160)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
         }
     }
