@@ -20,6 +20,11 @@ final class ChatLinks {
         return result;
     }
     static synchronized void remove(Context c,String id){prefs(c).edit().remove(id).apply();}
+    static synchronized void removeAll(Context c,Collection<String> ids){
+        SharedPreferences.Editor editor=prefs(c).edit();
+        for(String id:ids)editor.remove(id);
+        editor.apply();
+    }
     static synchronized void clear(Context c){prefs(c).edit().clear().apply();}
     static synchronized void prune(Context c,Collection<String> live){
         SharedPreferences p=prefs(c);SharedPreferences.Editor e=p.edit();

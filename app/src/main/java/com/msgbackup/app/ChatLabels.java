@@ -13,6 +13,11 @@ final class ChatLabels {
     }
     static boolean has(Context c,String id,String label){return prefs(c).getStringSet(id,Collections.emptySet()).contains(label);}
     static void remove(Context c,String id){prefs(c).edit().remove(id).apply();}
+    static synchronized void removeAll(Context c,Collection<String> ids){
+        SharedPreferences.Editor editor=prefs(c).edit();
+        for(String id:ids)editor.remove(id);
+        editor.apply();
+    }
     static void clear(Context c){prefs(c).edit().clear().apply();}
     static void prune(Context c,Collection<String> id){
         SharedPreferences p=prefs(c);SharedPreferences.Editor e=p.edit();

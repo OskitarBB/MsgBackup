@@ -18,6 +18,11 @@ final class CaptureDiagnostics {
         long n=p.getLong(key,0);
         if(n<Long.MAX_VALUE)p.edit().putLong(key,n+1).apply();
     }
+    static synchronized void duration(Context c,String key,long ms){
+        if(!"home_ms".equals(key)&&!"chat_ms".equals(key)&&!"delete_ms".equals(key))return;
+        SharedPreferences p=prefs(c);
+        if(p.getBoolean("enabled",false))p.edit().putLong(key,Math.max(0,ms)).apply();
+    }
     static synchronized void enable(Context c,boolean on){prefs(c).edit().putBoolean("enabled",on).apply();}
     static synchronized void reset(Context c){boolean on=prefs(c).getBoolean("enabled",false);prefs(c).edit().clear().putBoolean("enabled",on).apply();}
     static synchronized long count(Context c,String key){return prefs(c).getLong(key,0);}
@@ -25,6 +30,10 @@ final class CaptureDiagnostics {
         SharedPreferences p=prefs(c);
         StringBuilder s=new StringBuilder("Estado: ").append(History.status(c)).append("\nDiagnóstico: ").append(p.getBoolean("enabled",false)?"activado":"desactivado").append("\n\n");
         for(int i=0;i<KEYS.length;i++)s.append(LABELS[i]).append(": ").append(p.getLong(KEYS[i],0)).append('\n');
+        for(String key:new String[]{"home_ms","chat_ms","delete_ms"}){
+            String label=key.equals("home_ms")?"Última carga de chats":key.equals("chat_ms")?"Última carga de conversación":"Última eliminación local";
+            s.append(label).append(": ").append(p.contains(key)?p.getLong(key,0)+" ms":"sin medición").append('\n');
+        }
         s.append("\nLos contadores describen avisos y registros, no mensajes únicos. No incluyen contenido privado.");
         return s.toString();
     }

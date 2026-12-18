@@ -10,6 +10,11 @@ import android.provider.Settings;
 import org.json.*;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import javax.crypto.Mac;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 
 /** Immutable observations. A stream identifies one active notification lifetime. */
 public final class History extends SQLiteOpenHelper {
@@ -24,7 +29,9 @@ public final class History extends SQLiteOpenHelper {
     static volatile boolean storageUnavailable;
 
     private final Context ctx;
-    private History(Context c) { super(c, "observations.db", null, 2); ctx=c.getApplicationContext(); }
+    private History(Context c) { super(c, "observations.db", null, 3); ctx=c.getApplicationContext(); }
+    private SQLiteDatabase cachedIndexDb;
+    private SecretKey cachedIndexKey;
     @Override public void onConfigure(SQLiteDatabase db){
         super.onConfigure(db);
         try(Cursor cursor=db.rawQuery("PRAGMA secure_delete=ON",null)){cursor.moveToFirst();}
@@ -34,7 +41,8 @@ public final class History extends SQLiteOpenHelper {
         return instance;
     }
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE observations(id TEXT PRIMARY KEY,stream TEXT NOT NULL,pkg TEXT NOT NULL,source TEXT NOT NULL,topic TEXT NOT NULL,sender TEXT NOT NULL,body TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,sent INTEGER NOT NULL,linked INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE observations(id TEXT PRIMARY KEY,stream TEXT NOT NULL,pkg TEXT NOT NULL,source TEXT NOT NULL,topic TEXT NOT NULL,sender TEXT NOT NULL,body TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,sent INTEGER NOT NULL,linked INTEGER NOT NULL,chat_key TEXT NOT NULL DEFAULT '')");
+        createChatIndex(db);
         db.execSQL("CREATE INDEX stream_idx ON observations(stream,at)");
         db.execSQL("CREATE INDEX time_idx ON observations(at)");
     }
@@ -43,7 +51,57 @@ public final class History extends SQLiteOpenHelper {
         if(!db.isReadOnly())db.execSQL("CREATE INDEX IF NOT EXISTS package_time_idx ON observations(pkg,at)");
     }
     @Override public void onUpgrade(SQLiteDatabase db,int old,int next) {
-        if(old!=1||next!=2)throw new IllegalStateException("Versión incompatible");
+        if(old<1||next>3||old>=next)throw new IllegalStateException("Versión incompatible");
+        if(old==1)encryptLegacy(db);
+        if(old<3&&next==3){
+            db.execSQL("ALTER TABLE observations ADD COLUMN chat_key TEXT NOT NULL DEFAULT ''");
+            createChatIndex(db);
+            SecretKey key=indexKey(db);
+            String after="";
+            while(true){
+                ArrayList<String[]> batch=new ArrayList<>();
+                try(Cursor cursor=db.query(TABLE,new String[]{"id","pkg","topic"},"id>?",new String[]{after},null,null,"id","128")){
+                    while(cursor.moveToNext()){after=cursor.getString(0);batch.add(new String[]{after,cursor.getString(1),cursor.getString(2)});}
+                }
+                if(batch.isEmpty())break;
+                for(String[] item:batch){
+                    String topic=Vault.reveal(ctx,item[2],"history:"+item[0]+":topic");
+                    ContentValues v=new ContentValues();v.put("chat_key",chatKey(key,item[1],topic));
+                    if(db.update(TABLE,v,"id=?",new String[]{item[0]})!=1)throw new IllegalStateException("Índice incompleto");
+                }
+            }
+        }
+    }
+    private void createChatIndex(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE chat_index_meta(wrapped TEXT NOT NULL)");
+        byte[] raw=new byte[32];new SecureRandom().nextBytes(raw);
+        try{
+            String wrapped=android.util.Base64.encodeToString(Vault.seal(ctx,raw,"history-chat-index-v1"),android.util.Base64.NO_WRAP);
+            ContentValues v=new ContentValues();v.put("wrapped",wrapped);db.insertOrThrow("chat_index_meta",null,v);
+        }catch(Exception e){throw new IllegalStateException("No se pudo proteger el índice",e);}
+        finally{Arrays.fill(raw,(byte)0);}
+        db.execSQL("CREATE INDEX chat_time_idx ON observations(chat_key,at DESC)");
+    }
+    private synchronized SecretKey indexKey(SQLiteDatabase db){
+        if(cachedIndexDb==db&&cachedIndexKey!=null)return cachedIndexKey;
+        byte[] raw=null;
+        try(Cursor cur=db.rawQuery("SELECT wrapped FROM chat_index_meta",null)){
+            if(!cur.moveToFirst())throw new IllegalStateException("Índice local no disponible");
+            raw=Vault.open(ctx,android.util.Base64.decode(cur.getString(0),android.util.Base64.NO_WRAP),"history-chat-index-v1");
+            if(raw.length!=32||cur.moveToNext())throw new IllegalStateException("Índice local inválido");
+            cachedIndexKey=new SecretKeySpec(raw,"HmacSHA256");cachedIndexDb=db;
+            return cachedIndexKey;
+        }catch(Exception e){throw new IllegalStateException("No se pudo abrir el índice",e);}
+        finally{if(raw!=null)Arrays.fill(raw,(byte)0);}
+    }
+    private static String chatKey(SecretKey key,String pkg,String topic){
+        try{
+            Mac mac=Mac.getInstance("HmacSHA256");mac.init(key);
+            mac.update(pkg.getBytes(StandardCharsets.UTF_8));mac.update((byte)0);
+            return android.util.Base64.encodeToString(mac.doFinal(topic.getBytes(StandardCharsets.UTF_8)),android.util.Base64.NO_WRAP);
+        }catch(Exception e){throw new IllegalStateException("No se pudo identificar el chat",e);}
+    }
+    private void encryptLegacy(SQLiteDatabase db){
         String after="";
         while(true){
             ArrayList<ContentValues> batch=new ArrayList<>();
@@ -158,8 +216,10 @@ public final class History extends SQLiteOpenHelper {
         v.put("topic",topic); v.put("sender",sender); v.put("body",body); v.put("kind",kind);
         v.put("at",System.currentTimeMillis()); v.put("sent",Math.max(0,sent)); v.put("linked",linked?1:0);
         try{
+            History helper=get(c);SQLiteDatabase db=helper.getWritableDatabase();
+            v.put("chat_key",chatKey(helper.indexKey(db),pkg,topic));
             protect(c,v);
-            get(c).getWritableDatabase().insertOrThrow(TABLE,null,v);
+            db.insertOrThrow(TABLE,null,v);
             storageUnavailable=false;
             CaptureDiagnostics.add(c,REMOVE.equals(kind)?"removed":GROUP.equals(kind)?"summary":"saved");
             LocalEvents.changed();
@@ -204,47 +264,53 @@ public final class History extends SQLiteOpenHelper {
         }
         return result;
     }
-    private static String visibleTopic(Context c,Cursor cursor){
-        return Vault.reveal(c,cursor.getString(4),"history:"+cursor.getString(0)+":topic");
-    }
     static JSONArray chatRows(Context c,String pkg,String topic,int limit)throws JSONException {
-        prune(c);JSONArray result=new JSONArray();
-        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,"pkg=?",new String[]{pkg},null,null,"at DESC, rowid DESC")){
+        History helper=get(c);SQLiteDatabase db=helper.getReadableDatabase();
+        String key=chatKey(helper.indexKey(db),pkg,topic);
+        JSONArray result=new JSONArray();
+        try(Cursor cursor=db.query(TABLE,COLUMNS,"chat_key=? AND pkg=? AND at>=? AND kind<>?",
+            new String[]{key,pkg,Long.toString(cutoff(c)),GROUP},null,null,"at DESC, rowid DESC",Integer.toString(limit))){
             while(cursor.moveToNext()){
                 if(Thread.currentThread().isInterrupted())break;
-                String decoded=visibleTopic(c,cursor);
-                if(!topic.equals(decoded))continue;
-                result.put(row(c,cursor,decoded));if(result.length()>=limit)break;
+                result.put(row(c,cursor,topic));
             }
         }
         return result;
     }
-    static JSONArray chatList(Context c)throws JSONException{
-        prune(c);JSONArray result=new JSONArray();Set<String> seen=new HashSet<>();
-        try(Cursor cursor=get(c).getReadableDatabase().query(TABLE,COLUMNS,"kind<>? AND kind<>?",new String[]{REMOVE,GROUP},null,null,"at DESC, rowid DESC")){
+    static JSONArray chatList(Context c)throws JSONException{return chatList(c,200);}
+    static JSONArray chatList(Context c,int limit)throws JSONException{
+        JSONArray result=new JSONArray();
+        String cut=Long.toString(cutoff(c));
+        String query="SELECT "+String.join(",",COLUMNS)+" FROM observations o WHERE o.at>=? AND o.kind<>? AND o.kind<>? "+
+            "AND NOT EXISTS(SELECT 1 FROM observations i WHERE i.chat_key=o.chat_key AND i.at>=? AND i.kind<>? AND i.kind<>? "+
+            "AND (i.at>o.at OR (i.at=o.at AND i.rowid>o.rowid))) ORDER BY o.at DESC,o.rowid DESC LIMIT ?";
+        try(Cursor cursor=get(c).getReadableDatabase().rawQuery(query,new String[]{cut,REMOVE,GROUP,cut,REMOVE,GROUP,Integer.toString(Math.max(1,Math.min(201,limit)))})){
             while(cursor.moveToNext()){
                 if(Thread.currentThread().isInterrupted())break;
-                String decoded=visibleTopic(c,cursor);
-                if(seen.add(cursor.getString(2)+"\n"+decoded))result.put(row(c,cursor,decoded));
-                if(result.length()>=200)break;
+                String id=cursor.getString(0);
+                result.put(new JSONObject().put("id",id).put("pkg",cursor.getString(2))
+                    .put("topic",Vault.reveal(c,cursor.getString(4),"history:"+id+":topic"))
+                    .put("body",Vault.reveal(c,cursor.getString(6),"history:"+id+":body")).put("at",cursor.getLong(8)));
             }
-        }return result;
+        }
+        return result;
     }
     static int deleteChat(Context c,String pkg,String topic){
-        SQLiteDatabase db=get(c).getWritableDatabase();
+        History helper=get(c);SQLiteDatabase db=helper.getWritableDatabase();
+        String key=chatKey(helper.indexKey(db),pkg,topic);
+        String[] args={key,pkg};
         ArrayList<String> ids=new ArrayList<>();
         db.beginTransaction();
         try{
-            try(Cursor cursor=db.query(TABLE,COLUMNS,"pkg=?",new String[]{pkg},null,null,null)){
-                while(cursor.moveToNext()){
-                    if(topic.equals(visibleTopic(c,cursor)))ids.add(cursor.getString(0));
-                }
+            try(Cursor cursor=db.query(TABLE,new String[]{"id"},"chat_key=? AND pkg=?",args,null,null,null)){
+                while(cursor.moveToNext())ids.add(cursor.getString(0));
             }
-            for(String id:ids)db.delete(TABLE,"id=?",new String[]{id});
+            int count=db.delete(TABLE,"chat_key=? AND pkg=?",args);
+            if(count!=ids.size())throw new IllegalStateException("No se pudo eliminar el chat completo");
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
-        for(String id:ids){ChatLinks.remove(c,id);ChatLabels.remove(c,id);}
-        LocalEvents.changed();
+        try{ChatLinks.removeAll(c,ids);ChatLabels.removeAll(c,ids);}
+        finally{LocalEvents.changed();}
         return ids.size();
     }
     static boolean contains(Context c,String id){
@@ -339,6 +405,7 @@ public final class History extends SQLiteOpenHelper {
                 JSONObject r=rows.getJSONObject(i);
                 ContentValues v=validate(r);
                 if(r.getLong("at")<cutoff(c) || sensitive(r.getString("topic"),r.getString("body"),r.getString("sender")) || excluded(c,r.getString("topic"),r.getString("sender"))) continue;
+                v.put("chat_key",chatKey(get(c).indexKey(db),r.getString("pkg"),r.getString("topic")));
                 protect(c,v);
                 if(db.insertWithOnConflict(TABLE,null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1) inserted++;
             }

@@ -57,7 +57,7 @@ public final class MainActivity extends Activity {
     private boolean locked() { return getSharedPreferences("interface",0).getBoolean("lock",false) && !unlocked; }
     @Override protected void onResume() {
         super.onResume();
-        LocalEvents.add(chatChanged);CaptureService.reconnect(this);
+        LocalEvents.add(chatChanged);chats.resumeCache();CaptureService.reconnect(this);
         if (locked()) { gate(); if (!verifying) verify(); }
         else {
             if(root==null || gated || page.equals("Privacidad") || page.equals("Fuentes"))display(page);
@@ -67,7 +67,7 @@ public final class MainActivity extends Activity {
         clock.removeCallbacks(refresh);
         clock.post(refresh);
     }
-    @Override protected void onPause() { clock.removeCallbacks(refresh); LocalEvents.remove(chatChanged); super.onPause(); }
+    @Override protected void onPause() { clock.removeCallbacks(refresh); LocalEvents.remove(chatChanged); if(chats!=null)chats.discardHome(); super.onPause(); }
     @Override protected void onStop() {
         super.onStop();
         unlocked = false;

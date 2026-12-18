@@ -98,11 +98,28 @@ public final class Checks extends Instrumentation {
             try{Vault.reveal(c,cipher,"qa:two");}catch(IllegalStateException expected){wrongDomain=true;}
             check(wrongDomain,"AAD mismatch rejected");
             try(android.database.sqlite.SQLiteDatabase legacy=android.database.sqlite.SQLiteDatabase.create(null)){
-                History.get(c).onCreate(legacy);
+                legacy.execSQL("CREATE TABLE observations(id TEXT PRIMARY KEY,stream TEXT NOT NULL,pkg TEXT NOT NULL,source TEXT NOT NULL,topic TEXT NOT NULL,sender TEXT NOT NULL,body TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,sent INTEGER NOT NULL,linked INTEGER NOT NULL)");
                 legacy.insertOrThrow("observations",null,History.validate(record));
-                History.get(c).onUpgrade(legacy,1,2);
+                History.get(c).onUpgrade(legacy,1,3);
                 try(android.database.Cursor cur=legacy.rawQuery("SELECT body FROM observations WHERE id=?",new String[]{id})){
                     check(cur.moveToFirst()&&record.getString("body").equals(Vault.reveal(c,cur.getString(0),"history:"+id+":body")),"Legacy history migration");
+                }
+            }
+
+            try(android.database.sqlite.SQLiteDatabase legacy=android.database.sqlite.SQLiteDatabase.create(null)){
+                legacy.execSQL("CREATE TABLE observations(id TEXT PRIMARY KEY,stream TEXT NOT NULL,pkg TEXT NOT NULL,source TEXT NOT NULL,topic TEXT NOT NULL,sender TEXT NOT NULL,body TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,sent INTEGER NOT NULL,linked INTEGER NOT NULL)");
+                android.content.ContentValues old=History.validate(record);
+                for(String field:new String[]{"topic","sender","body"})
+                    old.put(field,Vault.text(c,record.getString(field),"history:"+id+":"+field));
+                String oldBody=old.getAsString("body");
+                legacy.insertOrThrow("observations",null,old);
+                History.get(c).onUpgrade(legacy,2,3);
+                try(android.database.Cursor cur=legacy.rawQuery("SELECT body,chat_key FROM observations WHERE id=?",new String[]{id})){
+                    check(cur.moveToFirst()&&oldBody.equals(cur.getString(0)),"V2 migration preserves ciphertext");
+                    check(cur.getString(1).length()==44&&!cur.getString(1).contains(record.getString("topic")),"V2 migration creates opaque chat key");
+                }
+                try(android.database.Cursor cur=legacy.rawQuery("SELECT wrapped FROM chat_index_meta",null)){
+                    check(cur.moveToFirst()&&cur.getString(0).length()>44,"Index key wrapped by Vault");
                 }
             }
 
@@ -186,6 +203,9 @@ public final class Checks extends Instrumentation {
                 JSONObject temporary=new JSONObject(record.toString()).put("id",temporaryId).put("topic",isolatedTopic);
                 JSONObject neighbor=new JSONObject(record.toString()).put("id",neighborId).put("topic",isolatedTopic+" vecino");
                 History.restoreRows(c,new JSONArray().put(temporary).put(neighbor));
+                try(android.database.Cursor cur=History.get(c).getReadableDatabase().rawQuery("SELECT COUNT(DISTINCT chat_key) FROM observations WHERE id IN (?,?)",new String[]{temporaryId,neighborId})){
+                    check(cur.moveToFirst()&&cur.getInt(0)==2,"Distinct conversations use distinct keys");
+                }
                 ChatLinks.add(c,temporaryId,hash,true);
                 check(History.deleteChat(c,"com.msgbackup.fixture",isolatedTopic)==1&&!History.contains(c,temporaryId),
                     "Delete selected conversation");
