@@ -39,6 +39,7 @@ public final class HistoryScreen {
         Design ui=new Design(a); LinearLayout statusCard=ui.card(p);
         eventHeader(a,statusCard,"Estado de captura",History.status(a),R.drawable.mb_shield,ui.accent,ui.soft);
         ui.note(statusCard,instructions());
+        button(a,p,"Diagnóstico de captura",()->CaptureDiagnostics.show(a));
         button(a,p,"Acceso a notificaciones en Android",()->{
             try { a.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); }
             catch(ActivityNotFoundException e){notice(a,"Abre Ajustes de Android y busca Acceso a notificaciones.");}

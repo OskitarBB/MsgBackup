@@ -52,6 +52,14 @@ public final class Checks extends Instrumentation {
 
         try {
 
+            CaptureDiagnostics.enable(c,false);CaptureDiagnostics.reset(c);
+            CaptureDiagnostics.add(c,"saved");
+            check(CaptureDiagnostics.count(c,"saved")==0,"Diagnostics disabled does not count");
+            CaptureDiagnostics.enable(c,true);
+            CaptureDiagnostics.add(c,"saved");CaptureDiagnostics.add(c,"received");
+            check(CaptureDiagnostics.count(c,"saved")==1&&CaptureDiagnostics.count(c,"received")==1,"Diagnostics aggregate counters");
+            CaptureDiagnostics.enable(c,false);CaptureDiagnostics.reset(c);
+            check(CaptureDiagnostics.count(c,"saved")==0,"Diagnostics erased");
             long now = System.currentTimeMillis();
 
             JSONObject record = new JSONObject()

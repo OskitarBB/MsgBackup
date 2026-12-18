@@ -150,7 +150,9 @@ public final class History extends SQLiteOpenHelper {
         return (int)DatabaseUtils.queryNumEntries(get(c).getReadableDatabase(),TABLE);
     }
     static String observe(Context c,String stream,String pkg,String source,String topic,String sender,String body,String kind,long sent,boolean linked) {
-        if(!captureAllowed(c,pkg) || sensitive(topic,sender,body) || excluded(c,topic,sender)) return null;
+        if(!captureAllowed(c,pkg)){CaptureDiagnostics.add(c,"guards");return null;}
+        if(sensitive(topic,sender,body)){CaptureDiagnostics.add(c,"private");return null;}
+        if(excluded(c,topic,sender)){CaptureDiagnostics.add(c,"excluded");return null;}
         ContentValues v=new ContentValues();
         v.put("id",uuid()); v.put("stream",stream); v.put("pkg",pkg); v.put("source",source);
         v.put("topic",topic); v.put("sender",sender); v.put("body",body); v.put("kind",kind);
@@ -159,6 +161,7 @@ public final class History extends SQLiteOpenHelper {
             protect(c,v);
             get(c).getWritableDatabase().insertOrThrow(TABLE,null,v);
             storageUnavailable=false;
+            CaptureDiagnostics.add(c,REMOVE.equals(kind)?"removed":GROUP.equals(kind)?"summary":"saved");
             LocalEvents.changed();
             return v.getAsString("id");
         }catch(RuntimeException e){storageUnavailable=true;throw e;}

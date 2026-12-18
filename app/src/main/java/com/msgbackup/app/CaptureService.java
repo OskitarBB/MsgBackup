@@ -45,12 +45,12 @@ public final class CaptureService extends NotificationListenerService implements
         return mgr.areNotificationsEnabled() && channel!=null && channel.getImportance()!=NotificationManager.IMPORTANCE_NONE;
     }
     @Override public void onListenerConnected() {
-        super.onListenerConnected(); connected=true;
+        super.onListenerConnected(); connected=true; CaptureDiagnostics.add(this,"connected");
         handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }});
         syncIndicator(); LocalEvents.changed();
     }
     @Override public void onListenerDisconnected() {
-        connected=false; generation++;
+        connected=false; generation++; CaptureDiagnostics.add(this,"disconnected");
         handler.post(streams::clear); syncIndicator();
         super.onListenerDisconnected(); LocalEvents.changed();
         reconnect(this);
@@ -101,13 +101,23 @@ public final class CaptureService extends NotificationListenerService implements
     @Override public void onNotificationPosted(StatusBarNotification sbn) {enqueue(sbn,false);}
     @Override public void onNotificationRemoved(StatusBarNotification sbn) {enqueue(sbn,true);}
     private void enqueue(StatusBarNotification sbn,boolean remove) {
-        if(sbn==null || !connected || !History.captureAllowed(this,sbn.getPackageName()) || !visible(this)) return;
+        if(sbn==null || !History.allowed(this).contains(sbn.getPackageName()) || sbn.getPackageName().equals(getPackageName()))return;
+        if(!History.captureAllowed(this,sbn.getPackageName()))return;
+        if(!remove)CaptureDiagnostics.add(this,"received");
+        if(!connected || !visible(this)){CaptureDiagnostics.add(this,"guards");return;}
         final int epoch=generation;
-        handler.post(()->{
-            if(!connected || epoch!=generation || !History.captureAllowed(this,sbn.getPackageName()) || !visible(this)) return;
-            try { record(sbn,remove); }
-            catch(RuntimeException malformedOrUnavailable) { /* Never log notification contents. */ if(History.storageUnavailable)syncIndicator(); }
-        });
+        if(handler.post(()->{
+            try{
+                if(!connected || epoch!=generation || !History.captureAllowed(this,sbn.getPackageName()) || !visible(this)){
+                    CaptureDiagnostics.add(this,"guards");return;
+                }
+                if(!remove)CaptureDiagnostics.add(this,"processed");
+                record(sbn,remove);
+            }catch(RuntimeException failure){
+                CaptureDiagnostics.add(this,History.storageUnavailable?"storage":"error");
+                if(History.storageUnavailable)syncIndicator();
+            }
+        })&&!remove)CaptureDiagnostics.add(this,"queued");
     }
     private void captureAttachment(String pkg,String topic,String sender,String id,Uri uri,String mime){
         // Only a URI explicitly published as message data, owned by the selected source,
@@ -125,9 +135,9 @@ public final class CaptureService extends NotificationListenerService implements
             try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
                 String hash=new Media(this).importStream(in,name,mime,false,System.currentTimeMillis(),false);
                 if(History.captureAllowed(this,pkg)&&History.prefs(this).getBoolean("capture_media",false)&&History.contains(this,id))
-                    ChatLinks.add(this,id,hash,false);
+                    {ChatLinks.add(this,id,hash,false);CaptureDiagnostics.add(this,"mediaSaved");}
             }
-        }catch(Exception ignored){/* An unavailable attachment remains only an observation. */}
+        }catch(Exception ignored){CaptureDiagnostics.add(this,"mediaError");}
     }
     // BigPictureStyle can publish a visible bitmap even without a readable file URI.
     // This is explicitly a preview, never a claim that the original file was recovered.
@@ -148,8 +158,8 @@ public final class CaptureService extends NotificationListenerService implements
             String hash=new Media(this).importStream(new ByteArrayInputStream(bytes.toByteArray()),
                 "Vista previa del aviso.png","image/png",false,System.currentTimeMillis(),false);
             if(History.captureAllowed(this,pkg)&&History.prefs(this).getBoolean("capture_media",false)&&History.contains(this,id))
-                ChatLinks.add(this,id,hash,false);
-        }catch(Exception ignored){ /* No preview accessible. */ }
+                {ChatLinks.add(this,id,hash,false);CaptureDiagnostics.add(this,"mediaSaved");}
+        }catch(Exception ignored){CaptureDiagnostics.add(this,"mediaError");}
     }
     private void record(StatusBarNotification sbn,boolean remove) {
         String key=sbn.getKey(), pkg=sbn.getPackageName(), source=Integer.toString(sbn.getId());
@@ -161,7 +171,7 @@ public final class CaptureService extends NotificationListenerService implements
         }
         Notification n=sbn.getNotification();
         if(n==null || n.visibility==Notification.VISIBILITY_SECRET || n.extras==null || (n.flags&Notification.FLAG_FOREGROUND_SERVICE)!=0) {
-            streams.remove(key); return;
+            CaptureDiagnostics.add(this,"unsupported");streams.remove(key); return;
         }
         Bundle b=n.extras;
         String title=field(b.getCharSequence(Notification.EXTRA_TITLE),512);
@@ -170,8 +180,11 @@ public final class CaptureService extends NotificationListenerService implements
         String body=field(b.getCharSequence(Notification.EXTRA_BIG_TEXT),4096);
         String shortText=field(b.getCharSequence(Notification.EXTRA_TEXT),4096);
         if(body.isEmpty()) body=shortText;
-        if(History.sensitive(title,conversation,body,shortText) || History.excluded(this,title,conversation)) {
-            streams.remove(key); return;
+        if(History.sensitive(title,conversation,body,shortText)){
+            CaptureDiagnostics.add(this,"private");streams.remove(key);return;
+        }
+        if(History.excluded(this,title,conversation)){
+            CaptureDiagnostics.add(this,"excluded");streams.remove(key);return;
         }
         if(s==null || !s.topic.equals(topic)) {
             s=new Stream(); s.topic=topic; streams.put(key,s);
@@ -180,10 +193,10 @@ public final class CaptureService extends NotificationListenerService implements
         boolean summary=(n.flags&Notification.FLAG_GROUP_SUMMARY)!=0;
         Parcelable[] items=b.getParcelableArray(Notification.EXTRA_MESSAGES);
         if(!summary && items!=null && items.length>0) {
-            if(items.length>100) return;
+            if(items.length>100){CaptureDiagnostics.add(this,"unsupported");return;}
             Set<String> current=new HashSet<>();
             for(Parcelable item:items) {
-                if(!(item instanceof Bundle)) continue;
+                if(!(item instanceof Bundle)){CaptureDiagnostics.add(this,"unsupported");continue;}
                 Bundle msg=(Bundle)item;
                 String sender=field(msg.getCharSequence("sender"),512);
                 if(Build.VERSION.SDK_INT>=28 && msg.getParcelable("sender_person") instanceof Person)
@@ -192,10 +205,13 @@ public final class CaptureService extends NotificationListenerService implements
                 long time=msg.getLong("time",0);
                 Uri attachment=msg.getParcelable("uri");
                 String mime=msg.getString("type");
-                if((text.isEmpty()&&attachment==null) || History.sensitive(sender,text) || History.excluded(this,sender)) continue;
+                if(text.isEmpty()&&attachment==null){CaptureDiagnostics.add(this,"empty");continue;}
+                if(History.sensitive(sender,text)){CaptureDiagnostics.add(this,"private");continue;}
+                if(History.excluded(this,sender)){CaptureDiagnostics.add(this,"excluded");continue;}
                 if(text.isEmpty())text="Adjunto anunciado";
                 String signature=digest(sender,Long.toString(time),text);
                 boolean fresh=current.add(signature) && !s.seen.contains(signature);
+                if(!fresh)CaptureDiagnostics.add(this,"duplicate");
                 if(fresh) {
                     String id=History.observe(this,s.id,pkg,source,topic,sender,text,History.MESSAGE,time,false);
                     if(id!=null){s.written=true;captureAttachment(pkg,topic,sender,id,attachment,mime);
@@ -207,7 +223,7 @@ public final class CaptureService extends NotificationListenerService implements
             return;
         }
         String signature=digest(topic,body,String.valueOf(summary));
-        if(signature.equals(s.previous)) return;
+        if(signature.equals(s.previous)){CaptureDiagnostics.add(this,"duplicate");return;}
         String kind=summary?History.GROUP:(s.written?History.UPDATE:History.POST);
         String id=History.observe(this,s.id,pkg,source,topic,"",body,kind,0,s.written);
         if(id!=null&&!summary)capturePreview(b,pkg,topic,"",id);
