@@ -21,7 +21,8 @@ final class ConversationScreen {
     private final Design d;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final ExecutorService queries=Executors.newSingleThreadExecutor();
-    private Future<?> pendingQuery;
+    private Future<?> pendingQuery,warmup;
+    private final ReadMemo memo=new ReadMemo();
     private final ThreadPoolExecutor images=new ThreadPoolExecutor(1,1,0L,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(32),new ThreadPoolExecutor.DiscardOldestPolicy());
     private final android.util.LruCache<String,Bitmap> thumbs=new android.util.LruCache<String,Bitmap>(4096){
@@ -31,10 +32,29 @@ final class ConversationScreen {
     private LinearLayout list;
     private ScrollView scroll;
     private String pkg="",topic="",term="",filter="Todos",pendingId;
-    private int limit=20,homeLimit=30,revision;
+    private static final int FIRST_CHAT=12,FIRST_HOME=16;
+    private int limit=FIRST_CHAT,homeLimit=FIRST_HOME,revision;
+    private long visibleSince,cacheSession;
     private final Set<String> deleting=new HashSet<>();
-    private List<JSONObject> cachedHome;
-    private boolean cachedHomeMore,cacheAllowed;
+    private Page<JSONObject> cachedHome;
+    private final android.util.LruCache<String,Page<Entry>> cachedChats=new android.util.LruCache<>(3);
+    private boolean cacheAllowed;
+    static final class Page<T> {
+        final List<T> rows;final boolean more;final long version,oldest,expires;
+        final int limit;
+        Page(List<T> rows,boolean more,long version,long oldest,int limit){
+            this.rows=rows;this.more=more;this.version=version;this.oldest=oldest;this.limit=limit;
+            expires=SystemClock.elapsedRealtime()+120000;
+        }
+        boolean fresh(long cutoff){return version==LocalEvents.version()&&oldest>=cutoff&&SystemClock.elapsedRealtime()<expires;}
+    }
+    private boolean fresh(Page<?> page,int max){return cacheAllowed&&page!=null&&page.limit==max&&page.fresh(History.cutoff(host));}
+    private String selectedKey(){return pkg+"\n"+topic;}
+    private void cancelWarmup(){if(warmup!=null)warmup.cancel(true);}
+    private void clearPages(){cachedHome=null;cachedChats.evictAll();}
+    private long oldest(JSONArray rows)throws JSONException{
+        long min=Long.MAX_VALUE;for(int i=0;i<rows.length();i++)min=Math.min(min,rows.getJSONObject(i).optLong("at"));return min;
+    }
     private String chatKey(JSONObject r){return r.optString("pkg")+"\n"+r.optString("topic");}
     private boolean detail=false,closed=false;
     private final Runnable delayed=this::runDelayed;
@@ -46,15 +66,19 @@ final class ConversationScreen {
     private final String[] types={"Todos","Texto","Ediciones y cambios","Eliminados y retirados","Imágenes","Videos","Audios","Documentos","GIFs","Stickers (WebP)","Otros archivos"};
     ConversationScreen(MainActivity h,MediaScreen v){host=h;mediaView=v;media=new Media(h);d=new Design(h);}
     boolean isDetail(){return detail;}
-    void home(){detail=false;pkg="";topic="";term="";filter="Todos";limit=20;host.showChats();}
-    void changed(){cachedHome=null;main.removeCallbacks(delayed);main.postDelayed(delayed,180);}
-    void discardHome(){cachedHome=null;cacheAllowed=false;}
-    void resumeCache(){cacheAllowed=true;}
-    void suspend(){main.removeCallbacks(delayed);list=null;revision++;
-        if(pendingQuery!=null)pendingQuery.cancel(true);
+    void home(){detail=false;pkg="";topic="";term="";filter="Todos";limit=FIRST_CHAT;host.showChats();}
+    void changed(){revision++;if(pendingQuery!=null)pendingQuery.cancel(true);cancelWarmup();main.removeCallbacks(delayed);main.postDelayed(delayed,120);}
+    void dataChanged(boolean visible){clearPages();memo.reset();cancelWarmup();thumbs.evictAll();if(visible)changed();}
+    void pauseCache(){cacheSession++;cacheAllowed=false;clearPages();memo.stop();cancelWarmup();revision++;
+        main.removeCallbacks(delayed);if(pendingQuery!=null)pendingQuery.cancel(true);
         images.getQueue().clear();thumbs.evictAll();
     }
-    void close(){closed=true;discardHome();suspend();queries.shutdownNow();images.shutdownNow();io.shutdownNow();}
+    void resumeCache(){cacheSession++;cacheAllowed=true;memo.start();}
+    void suspend(){main.removeCallbacks(delayed);cancelWarmup();list=null;revision++;
+        if(pendingQuery!=null)pendingQuery.cancel(true);
+        images.getQueue().clear();
+    }
+    void close(){closed=true;pauseCache();suspend();queries.shutdownNow();images.shutdownNow();io.shutdownNow();}
     private void toast(String text){if(!closed)Toast.makeText(host,text,Toast.LENGTH_SHORT).show();}
     private String title(JSONObject r){String x=r.optString("topic");return x.isEmpty()?r.optString("pkg"):x;}
     private String source(String p){if(p.equals("com.whatsapp"))return "WhatsApp";if(p.equals("com.whatsapp.w4b"))return "WhatsApp Business";if(p.equals("com.msgbackup.fixture"))return "Laboratorio";
@@ -73,6 +97,7 @@ final class ConversationScreen {
         public void afterTextChanged(Editable e){}
     });}
     View view(){
+        visibleSince=SystemClock.elapsedRealtime();
         LinearLayout root=d.col();root.setPadding(d.dp(16),d.dp(4),d.dp(16),0);
         if(!detail){
             LinearLayout state=d.row();d.pad(state,12);state.setBackground(d.shape(d.surface,16));
@@ -123,48 +148,42 @@ final class ConversationScreen {
         }
         scroll=new ScrollView(host);scroll.setFillViewport(false);list=d.col();scroll.addView(list);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        if(!detail&&term.isEmpty()&&cachedHome!=null)drawHome(cachedHome,cachedHomeMore);
-        else d.empty(list,"Cargando…","Consultando tu archivo local.");
-        refresh();return root;
+        if(!detail&&term.isEmpty()&&fresh(cachedHome,homeLimit)){
+            CaptureDiagnostics.add(host,"homeHit");drawHome(cachedHome.rows,cachedHome.more);measured(false);prefetch(cachedHome.rows);
+        }else if(detail&&term.isEmpty()&&filter.equals("Todos")&&fresh(cachedChats.get(selectedKey()),limit)){
+            CaptureDiagnostics.add(host,"chatHit");Page<Entry> page=cachedChats.get(selectedKey());drawChat(page.rows,page.more);measured(true);
+        }else{
+            LinearLayout target=list;
+            main.postDelayed(()->{
+                if(!closed&&list==target&&target.getChildCount()==0&&cacheAllowed){
+                    ProgressBar progress=new ProgressBar(host);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(d.dp(24),d.dp(24));
+                    lp.gravity=Gravity.CENTER_HORIZONTAL;lp.topMargin=d.dp(24);
+                    progress.setContentDescription("Consultando archivo local");target.addView(progress,lp);
+                }
+            },250);
+            refresh();
+        }
+        return root;
     }
     private ImageView iconAction(int resource,String desc,View.OnClickListener click){
         ImageView icon=d.icon(resource,d.accent);d.pad(icon,12);icon.setBackground(d.ripple(d.bg,24));
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);icon.setContentDescription(desc);icon.setFocusable(true);
         if(click!=null)icon.setOnClickListener(click);return icon;
     }
-    private void select(JSONObject r){if(deleting.contains(chatKey(r)))return;detail=true;pkg=r.optString("pkg");topic=r.optString("topic");term="";filter="Todos";limit=20;host.showChats();}
+    private void select(JSONObject r){if(deleting.contains(chatKey(r)))return;detail=true;pkg=r.optString("pkg");topic=r.optString("topic");term="";filter="Todos";limit=FIRST_CHAT;host.showChats();}
     private static final class Entry {
         JSONObject r;final List<JSONObject> older=new ArrayList<>();
         boolean removed,confirmedEdit,confirmedDelete;
         Map<Media.Item,Boolean> files=new LinkedHashMap<>();
         Entry(JSONObject r){this.r=r;}
     }
-    private void refresh(){
-        if(closed||list==null)return;
-        int token=++revision;boolean chat=detail;String p=pkg,t=topic,q=term.toLowerCase(Locale.ROOT),f=filter;int max=limit,homeMax=homeLimit;
-        if(pendingQuery!=null)pendingQuery.cancel(true);
-        pendingQuery=queries.submit(()->{
-            try{
-                if(!chat){
-                    long started=SystemClock.elapsedRealtime();
-                    int cap=q.isEmpty()?homeMax:200;
-                    JSONArray rows=History.chatList(host,cap+1);List<JSONObject> data=new ArrayList<>();
-                    boolean more=rows.length()>cap&&cap<200;
-                    for(int i=0;i<Math.min(rows.length(),cap);i++){JSONObject r=rows.getJSONObject(i);if((title(r)+" "+source(r.optString("pkg"))+" "+r.optString("body")).toLowerCase(Locale.ROOT).contains(q))data.add(r);}
-                    CaptureDiagnostics.duration(host,"home_ms",SystemClock.elapsedRealtime()-started);
-                    host.runOnUiThread(()->{if(valid(token)){
-                        if(q.isEmpty()&&cacheAllowed){cachedHome=new ArrayList<>(data);cachedHomeMore=more;}
-                        drawHome(data,more);
-                    }});
-                    return;
-                }
-                long started=SystemClock.elapsedRealtime();
-                JSONArray rows=History.chatRows(host,p,t,max+1);boolean more=rows.length()>max;
+    private Page<Entry> readChat(String p,String t,int max,String q,String f,long version,ReadMemo.Session reader)throws Exception{
+        JSONArray rows=History.chatRows(host,p,t,max+1,reader);boolean more=rows.length()>max;
                 List<Entry> entries=new ArrayList<>();Map<String,List<Entry>> streams=new HashMap<>();
                 Map<String,Entry> identities=new HashMap<>();
                 Map<String,Media.Item> loadedMedia=new HashMap<>();
                 for(int i=Math.min(rows.length(),max)-1;i>=0;i--){
-                    if(Thread.currentThread().isInterrupted())return;
+                    if(Thread.currentThread().isInterrupted())throw new CancellationException();
                     JSONObject r=rows.getJSONObject(i);String kind=r.optString("kind"),stream=r.optString("stream");
                     if(History.GROUP.equals(kind))continue;
                     List<Entry> same=streams.computeIfAbsent(stream,k->new ArrayList<>());
@@ -196,12 +215,79 @@ final class ConversationScreen {
 
                 }
                 entries.removeIf(e->!matches(e,f,q));
-                CaptureDiagnostics.duration(host,"chat_ms",SystemClock.elapsedRealtime()-started);
-                host.runOnUiThread(()->{if(valid(token))drawChat(entries,more);});
-            }catch(Exception e){host.runOnUiThread(()->{if(valid(token)){list.removeAllViews();d.empty(list,"No se pudo consultar","Revisa el almacenamiento local.");}});}
+        if(Thread.currentThread().isInterrupted())throw new CancellationException();
+        return new Page<>(entries,more,version,oldest(rows),max);
+    }
+    private void measured(boolean chat){
+        final LinearLayout target=list;final long start=visibleSince;
+        target.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+            public boolean onPreDraw(){
+                if(target.getViewTreeObserver().isAlive())target.getViewTreeObserver().removeOnPreDrawListener(this);
+                if(target==list&&cacheAllowed&&!closed)CaptureDiagnostics.duration(host,chat?"chat_ui_ms":"home_ui_ms",SystemClock.elapsedRealtime()-start);
+                return true;
+            }
         });
     }
-    private boolean valid(int t){return !closed&&list!=null&&t==revision&&!host.isDestroyed();}
+    private void prefetch(List<JSONObject> rows){
+        cancelWarmup();if(!cacheAllowed||closed||detail)return;
+        final long version=LocalEvents.version(),session=cacheSession;
+        final List<JSONObject> targets=new ArrayList<>();
+        for(JSONObject r:rows){
+            if(targets.size()>=2)break;
+            if(!deleting.contains(chatKey(r))&&!fresh(cachedChats.get(chatKey(r)),FIRST_CHAT))targets.add(r);
+        }
+        if(targets.isEmpty())return;
+        final ReadMemo.Session reader=memo.session();
+        warmup=queries.submit(()->{
+            for(JSONObject r:targets){
+                if(Thread.currentThread().isInterrupted()||LocalEvents.version()!=version)return;
+                try{
+                    Page<Entry> page=readChat(r.optString("pkg"),r.optString("topic"),FIRST_CHAT,"","Todos",version,reader);
+                    host.runOnUiThread(()->{if(!closed&&cacheAllowed&&session==cacheSession&&page.fresh(History.cutoff(host))&&!deleting.contains(chatKey(r)))cachedChats.put(chatKey(r),page);});
+                }catch(Exception ignored){return;}
+            }
+        });
+    }
+    private void refresh(){
+        if(closed||list==null||!cacheAllowed)return;
+        cancelWarmup();
+        int token=++revision;boolean chat=detail;String p=pkg,t=topic,q=term.toLowerCase(Locale.ROOT),f=filter;int max=limit,homeMax=homeLimit;
+        long version=LocalEvents.version();ReadMemo.Session reader=memo.session();
+        if(pendingQuery!=null)pendingQuery.cancel(true);
+        pendingQuery=queries.submit(()->{
+            try{
+                long started=SystemClock.elapsedRealtime();
+                if(!chat){
+                    int cap=q.isEmpty()?homeMax:200;
+                    JSONArray rows=History.chatList(host,cap+1,reader);List<JSONObject> data=new ArrayList<>();
+                    boolean more=rows.length()>cap&&cap<200;
+                    for(int i=0;i<Math.min(rows.length(),cap);i++){JSONObject r=rows.getJSONObject(i);if((title(r)+" "+source(r.optString("pkg"))+" "+r.optString("body")).toLowerCase(Locale.ROOT).contains(q))data.add(r);}
+                    if(Thread.currentThread().isInterrupted())return;
+                    Page<JSONObject> page=new Page<>(data,more,version,oldest(rows),homeMax);
+                    CaptureDiagnostics.duration(host,"home_ms",SystemClock.elapsedRealtime()-started);
+                    host.runOnUiThread(()->{if(valid(token)){
+                        if(!page.fresh(History.cutoff(host))){changed();return;}
+                        if(q.isEmpty()){cachedHome=page;}
+                        boolean first=list.getChildCount()==0||list.getChildAt(0) instanceof ProgressBar;
+                        drawHome(data,more);if(first)measured(false);
+                        if(q.isEmpty())prefetch(data);
+                    }});
+                }else{
+                    Page<Entry> page=readChat(p,t,max,q,f,version,reader);
+                    CaptureDiagnostics.duration(host,"chat_ms",SystemClock.elapsedRealtime()-started);
+                    host.runOnUiThread(()->{if(valid(token)){
+                        if(!page.fresh(History.cutoff(host))){changed();return;}
+                        if(q.isEmpty()&&f.equals("Todos")&&max==FIRST_CHAT)cachedChats.put(selectedKey(),page);
+                        boolean first=list.getChildCount()==0||list.getChildAt(0) instanceof ProgressBar;
+                        drawChat(page.rows,page.more);if(first)measured(true);
+                    }});
+                }
+            }catch(CancellationException ignored){}catch(Exception e){
+                if(!Thread.currentThread().isInterrupted())host.runOnUiThread(()->{if(valid(token)){list.removeAllViews();d.empty(list,"No se pudo consultar","Revisa el almacenamiento local.");}});
+            }
+        });
+    }
+    private boolean valid(int t){return !closed&&cacheAllowed&&list!=null&&t==revision&&!host.isDestroyed();}
     private boolean matches(Entry e,String f,String q){
         StringBuilder text=new StringBuilder(e.r.optString("body")).append(' ').append(e.r.optString("sender"));
         for(JSONObject previous:e.older)text.append(' ').append(previous.optString("body"));
@@ -232,14 +318,14 @@ final class ConversationScreen {
             row.addView(d.text(previewTime(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setOnLongClickListener(v->{deleteChat(r,row);return true;});row.setFocusable(true);d.add(list,row,6);
         }
         if(more)d.add(list,d.button("Cargar más chats",false,false,v->{homeLimit=Math.min(200,homeLimit+30);changed();}),8);
-        scroll.post(()->{if(!closed&&scroll!=null)scroll.scrollTo(0,y);});
+        ScrollView target=scroll;target.post(()->{if(!closed&&scroll==target)target.scrollTo(0,y);});
     }
     private void deleteChat(JSONObject r,View row){
         new AlertDialog.Builder(host).setTitle("Eliminar chat")
             .setMessage("¿Eliminar la copia local de "+title(r)+"? Los archivos de la biblioteca y los mensajes de origen no se modifican.")
             .setNegativeButton("Cancelar",null).setPositiveButton("Eliminar",(a,b)->{
                 String key=chatKey(r);if(!deleting.add(key))return;
-                cachedHome=null;
+                clearPages();memo.reset();cancelWarmup();revision++;
                 if(row.getParent() instanceof LinearLayout)((LinearLayout)row.getParent()).removeView(row);
                 toast("Eliminando chat…");
                 io.execute(()->{
@@ -249,7 +335,7 @@ final class ConversationScreen {
                         CaptureDiagnostics.duration(host,"delete_ms",SystemClock.elapsedRealtime()-started);
                         host.runOnUiThread(()->{
                             if(closed)return;
-                            deleting.remove(key);cachedHome=null;revision++;
+                            deleting.remove(key);clearPages();memo.reset();revision++;
                             if(detail&&pkg.equals(r.optString("pkg"))&&topic.equals(r.optString("topic")))home();
                             else changed();
                             toast("Chat eliminado de MsgBackup");
@@ -303,7 +389,7 @@ final class ConversationScreen {
             }
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,0,d.dp(24),d.dp(10));list.addView(bubble,lp);
         }
-        scroll.post(()->{if(!closed&&scroll!=null){if(bottom)scroll.fullScroll(View.FOCUS_DOWN);else scroll.scrollTo(0,oldY);}});
+        ScrollView target=scroll;target.post(()->{if(!closed&&scroll==target){if(bottom)target.fullScroll(View.FOCUS_DOWN);else target.scrollTo(0,oldY);}});
     }
     private void eventTitle(LinearLayout bubble,int resource,int color,String title){
         LinearLayout row=d.row();row.addView(d.icon(resource,color),d.dp(20),d.dp(20));

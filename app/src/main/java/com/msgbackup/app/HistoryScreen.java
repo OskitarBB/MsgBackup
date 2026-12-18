@@ -83,7 +83,7 @@ public final class HistoryScreen {
         button(a,p,"Conservar "+History.days(a)+" días",()->{
             int[] days={1,7,30,90,365};
             new AlertDialog.Builder(a).setTitle("Conservar registros durante").setItems(new String[]{"1 día","7 días","30 días","90 días","365 días"},(d,w)->{
-                Runnable save=()->{prefs.edit().putInt("days",days[w]).apply(); History.prune(a);privacy(a,p);};
+                Runnable save=()->{prefs.edit().putInt("days",days[w]).apply(); LocalEvents.changed(); History.prune(a);privacy(a,p);};
                 if(days[w]<History.days(a)) confirm(a,"¿Eliminar registros anteriores a "+days[w]+" días?",save); else save.run();
             }).show();
         });

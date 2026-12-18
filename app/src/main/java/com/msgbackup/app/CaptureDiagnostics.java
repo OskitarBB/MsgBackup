@@ -7,8 +7,8 @@ import android.content.SharedPreferences;
 
 /** Optional local counters. Never stores names, notification text, URIs or identifiers. */
 final class CaptureDiagnostics {
-    static final String[] KEYS={"connected","disconnected","received","queued","processed","guards","private","excluded","unsupported","empty","duplicate","saved","removed","summary","error","storage","mediaSaved","mediaError"};
-    private static final String[] LABELS={"Conexiones","Desconexiones","Avisos recibidos de fuentes autorizadas","Avisos encolados","Avisos procesados","Descartados por estado de captura","Descartados por privacidad","Descartados por exclusiones","Formato no admitido","Sin contenido visible","Duplicados","Mensajes o avisos guardados","Retiradas registradas","Resúmenes registrados","Errores de procesamiento","Errores de almacenamiento","Adjuntos asociados","Errores al leer adjuntos"};
+    static final String[] KEYS={"connected","disconnected","received","queued","processed","guards","private","excluded","unsupported","empty","duplicate","saved","removed","summary","error","storage","mediaSaved","mediaError","homeHit","chatHit"};
+    private static final String[] LABELS={"Conexiones","Desconexiones","Avisos recibidos de fuentes autorizadas","Avisos encolados","Avisos procesados","Descartados por estado de captura","Descartados por privacidad","Descartados por exclusiones","Formato no admitido","Sin contenido visible","Duplicados","Mensajes o avisos guardados","Retiradas registradas","Resúmenes registrados","Errores de procesamiento","Errores de almacenamiento","Adjuntos asociados","Errores al leer adjuntos","Chats mostrados desde memoria","Conversaciones mostradas desde memoria"};
     private static SharedPreferences prefs(Context c){return c.getSharedPreferences("capture_diagnostics",Context.MODE_PRIVATE);}
     static synchronized void add(Context c,String key){
         SharedPreferences p=prefs(c);
@@ -19,7 +19,7 @@ final class CaptureDiagnostics {
         if(n<Long.MAX_VALUE)p.edit().putLong(key,n+1).apply();
     }
     static synchronized void duration(Context c,String key,long ms){
-        if(!"home_ms".equals(key)&&!"chat_ms".equals(key)&&!"delete_ms".equals(key))return;
+        if(!"home_ms".equals(key)&&!"chat_ms".equals(key)&&!"delete_ms".equals(key)&&!"home_ui_ms".equals(key)&&!"chat_ui_ms".equals(key))return;
         SharedPreferences p=prefs(c);
         if(p.getBoolean("enabled",false))p.edit().putLong(key,Math.max(0,ms)).apply();
     }
@@ -30,8 +30,8 @@ final class CaptureDiagnostics {
         SharedPreferences p=prefs(c);
         StringBuilder s=new StringBuilder("Estado: ").append(History.status(c)).append("\nDiagnóstico: ").append(p.getBoolean("enabled",false)?"activado":"desactivado").append("\n\n");
         for(int i=0;i<KEYS.length;i++)s.append(LABELS[i]).append(": ").append(p.getLong(KEYS[i],0)).append('\n');
-        for(String key:new String[]{"home_ms","chat_ms","delete_ms"}){
-            String label=key.equals("home_ms")?"Última carga de chats":key.equals("chat_ms")?"Última carga de conversación":"Última eliminación local";
+        for(String key:new String[]{"home_ms","chat_ms","delete_ms","home_ui_ms","chat_ui_ms"}){
+            String label=key.equals("home_ms")?"Última carga de chats":key.equals("chat_ms")?"Última carga de conversación":key.equals("delete_ms")?"Última eliminación local":key.equals("home_ui_ms")?"Chats hasta dibujado (aprox.)":"Conversación hasta dibujado (aprox.)";
             s.append(label).append(": ").append(p.contains(key)?p.getLong(key,0)+" ms":"sin medición").append('\n');
         }
         s.append("\nLos contadores describen avisos y registros, no mensajes únicos. No incluyen contenido privado.");

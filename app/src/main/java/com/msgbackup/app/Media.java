@@ -229,6 +229,7 @@ public final class Media {
             if(old.exists()&&!old.delete())throw new IOException("No se pudo eliminar la copia anterior");
             db().delete(TABLE,"sha256=?",new String[]{hash});
         }
+        LocalEvents.changed();
     }
     public static JSONArray exportRows(Context ctx) throws JSONException {
         JSONArray rows=new JSONArray(); for(Item i:new Media(ctx).list(false,"")) rows.put(i.json());return rows;

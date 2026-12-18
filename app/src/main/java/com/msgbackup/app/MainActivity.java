@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     private int pendingRequest, pendingResult;
     private int paper, ink, muted, card, accent;
     private TextView liveStatus;
-    private final Runnable chatChanged=()->{if(chats!=null&&!gated&&page.equals("Inicio"))chats.changed();};
+    private final Runnable chatChanged=()->{if(chats!=null)chats.dataChanged(!gated&&page.equals("Inicio"));};
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         public void run() {
@@ -57,9 +57,10 @@ public final class MainActivity extends Activity {
     private boolean locked() { return getSharedPreferences("interface",0).getBoolean("lock",false) && !unlocked; }
     @Override protected void onResume() {
         super.onResume();
-        LocalEvents.add(chatChanged);chats.resumeCache();CaptureService.reconnect(this);
+        LocalEvents.add(chatChanged);CaptureService.reconnect(this);
         if (locked()) { gate(); if (!verifying) verify(); }
         else {
+            chats.resumeCache();
             if(root==null || gated || page.equals("Privacidad") || page.equals("Fuentes"))display(page);
             else if(page.equals("Inicio"))chats.changed();
             deliverPending();
@@ -67,7 +68,7 @@ public final class MainActivity extends Activity {
         clock.removeCallbacks(refresh);
         clock.post(refresh);
     }
-    @Override protected void onPause() { clock.removeCallbacks(refresh); LocalEvents.remove(chatChanged); if(chats!=null)chats.discardHome(); super.onPause(); }
+    @Override protected void onPause() { clock.removeCallbacks(refresh); LocalEvents.remove(chatChanged); if(chats!=null)chats.pauseCache(); super.onPause(); }
     @Override protected void onStop() {
         super.onStop();
         unlocked = false;
@@ -76,7 +77,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putString("page",page); chats.save(out); }
     @Override protected void onDestroy(){ LocalEvents.remove(chatChanged);chats.close();media.close(); super.onDestroy(); }
     private void gate() {
-        liveStatus = null; gated=true; if(chats!=null)chats.suspend();
+        liveStatus = null; gated=true; if(chats!=null){chats.pauseCache();chats.suspend();}
         LinearLayout panel = column(); panel.setBackgroundColor(paper);
         panel.setGravity(Gravity.CENTER); pad(panel,24);
         panel.addView(design.badge(R.drawable.mb_lock,accent,design.soft),dp(64),dp(64));

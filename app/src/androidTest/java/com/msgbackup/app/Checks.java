@@ -97,6 +97,33 @@ public final class Checks extends Instrumentation {
             boolean wrongDomain=false;
             try{Vault.reveal(c,cipher,"qa:two");}catch(IllegalStateException expected){wrongDomain=true;}
             check(wrongDomain,"AAD mismatch rejected");
+            ReadMemo memo=new ReadMemo();memo.start();
+            ReadMemo.Session reader=memo.session();
+            check("Texto sintético".equals(reader.reveal(c,cipher,"qa:one"))&&memo.size()>0,"Authenticated foreground memo");
+            int memoBytes=memo.size();
+            check("Texto sintético".equals(reader.reveal(c,cipher,"qa:one"))&&memoBytes==memo.size(),"Repeated authenticated read");
+            boolean rejectedMemo=false;
+            try{reader.reveal(c,cipher,"qa:two");}catch(IllegalStateException expected){rejectedMemo=true;}
+            check(rejectedMemo,"Memo does not bypass AAD");
+            String alternate=Vault.text(c,"Texto alternativo","qa:one");
+            check("Texto alternativo".equals(reader.reveal(c,alternate,"qa:one")),"Memo binds exact ciphertext");
+            ConversationScreen.Page<String> snap=new ConversationScreen.Page<>(java.util.Collections.singletonList("QA"),false,LocalEvents.version(),now,12);
+            check(snap.fresh(now)&&!snap.fresh(now+1),"Snapshot respects retention");
+            LocalEvents.changed();
+            check(!snap.fresh(now),"Mutation invalidates snapshot");
+            memo.session();
+            check(memo.size()==0,"Mutation clears memo on next session");
+            reader.reveal(c,cipher,"qa:one");
+            check(memo.size()==0,"Old session cannot repopulate cache");
+            ReadMemo.Session live=memo.session();live.reveal(c,cipher,"qa:one");memo.stop();live.reveal(c,cipher,"qa:one");
+            check(memo.size()==0,"Paused cache cannot be repopulated");
+            memo.start();
+            JSONArray memoRows=History.chatRows(c,record.getString("pkg"),record.getString("topic"),12,memo.session());
+            boolean sameRow=false;
+            for(int k=0;k<memoRows.length();k++)if(id.equals(memoRows.getJSONObject(k).getString("id")))sameRow=record.getString("body").equals(memoRows.getJSONObject(k).getString("body"));
+            check(sameRow,"Memo-backed chat query returns original content");
+            memo.stop();
+
             try(android.database.sqlite.SQLiteDatabase legacy=android.database.sqlite.SQLiteDatabase.create(null)){
                 legacy.execSQL("CREATE TABLE observations(id TEXT PRIMARY KEY,stream TEXT NOT NULL,pkg TEXT NOT NULL,source TEXT NOT NULL,topic TEXT NOT NULL,sender TEXT NOT NULL,body TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,sent INTEGER NOT NULL,linked INTEGER NOT NULL)");
                 legacy.insertOrThrow("observations",null,History.validate(record));

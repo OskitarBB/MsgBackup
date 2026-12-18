@@ -120,14 +120,14 @@ public final class History extends SQLiteOpenHelper {
         for(String field:new String[]{"topic","sender","body"})v.put(field,Vault.text(c,v.getAsString(field),"history:"+id+":"+field));
     }
     private static JSONObject row(Context c,Cursor cursor)throws JSONException{
-        return row(c,cursor,null);
+        return row(c,cursor,null,null);
     }
-    private static JSONObject row(Context c,Cursor cursor,String topic)throws JSONException{
+    private static JSONObject row(Context c,Cursor cursor,String topic,ReadMemo.Session memo)throws JSONException{
         JSONObject r=new JSONObject();String id=cursor.getString(0);
         for(int i=0;i<COLUMNS.length;i++){
             if(i>=8)r.put(COLUMNS[i],cursor.getLong(i));
             else if(i==4&&topic!=null)r.put("topic",topic);
-            else if(i>=4&&i<=6)r.put(COLUMNS[i],Vault.reveal(c,cursor.getString(i),"history:"+id+":"+COLUMNS[i]));
+            else if(i>=4&&i<=6)r.put(COLUMNS[i],reveal(c,cursor.getString(i),"history:"+id+":"+COLUMNS[i],memo));
             else r.put(COLUMNS[i],cursor.getString(i));
         }
         return r;
@@ -171,7 +171,7 @@ public final class History extends SQLiteOpenHelper {
     static int days(Context c) { return prefs(c).getInt("days",30); }
     static long cutoff(Context c) { return System.currentTimeMillis()-days(c)*DAY; }
     static void prune(Context c) {
-        try{get(c).getWritableDatabase().delete(TABLE,"at < ?",new String[]{""+cutoff(c)});}
+        try{if(get(c).getWritableDatabase().delete(TABLE,"at < ?",new String[]{""+cutoff(c)})>0)LocalEvents.changed();}
         catch(RuntimeException e){storageUnavailable=true;throw e;}
     }
     static int[] dashboardCounts(Context c) {
@@ -264,7 +264,9 @@ public final class History extends SQLiteOpenHelper {
         }
         return result;
     }
-    static JSONArray chatRows(Context c,String pkg,String topic,int limit)throws JSONException {
+    private static String reveal(Context c,String value,String domain,ReadMemo.Session memo){return memo==null?Vault.reveal(c,value,domain):memo.reveal(c,value,domain);}
+    static JSONArray chatRows(Context c,String pkg,String topic,int limit)throws JSONException {return chatRows(c,pkg,topic,limit,null);}
+    static JSONArray chatRows(Context c,String pkg,String topic,int limit,ReadMemo.Session memo)throws JSONException {
         History helper=get(c);SQLiteDatabase db=helper.getReadableDatabase();
         String key=chatKey(helper.indexKey(db),pkg,topic);
         JSONArray result=new JSONArray();
@@ -272,13 +274,14 @@ public final class History extends SQLiteOpenHelper {
             new String[]{key,pkg,Long.toString(cutoff(c)),GROUP},null,null,"at DESC, rowid DESC",Integer.toString(limit))){
             while(cursor.moveToNext()){
                 if(Thread.currentThread().isInterrupted())break;
-                result.put(row(c,cursor,topic));
+                result.put(row(c,cursor,topic,memo));
             }
         }
         return result;
     }
     static JSONArray chatList(Context c)throws JSONException{return chatList(c,200);}
-    static JSONArray chatList(Context c,int limit)throws JSONException{
+    static JSONArray chatList(Context c,int limit)throws JSONException{return chatList(c,limit,null);}
+    static JSONArray chatList(Context c,int limit,ReadMemo.Session memo)throws JSONException{
         JSONArray result=new JSONArray();
         String cut=Long.toString(cutoff(c));
         String query="SELECT "+String.join(",",COLUMNS)+" FROM observations o WHERE o.at>=? AND o.kind<>? AND o.kind<>? "+
@@ -289,8 +292,8 @@ public final class History extends SQLiteOpenHelper {
                 if(Thread.currentThread().isInterrupted())break;
                 String id=cursor.getString(0);
                 result.put(new JSONObject().put("id",id).put("pkg",cursor.getString(2))
-                    .put("topic",Vault.reveal(c,cursor.getString(4),"history:"+id+":topic"))
-                    .put("body",Vault.reveal(c,cursor.getString(6),"history:"+id+":body")).put("at",cursor.getLong(8)));
+                    .put("topic",reveal(c,cursor.getString(4),"history:"+id+":topic",memo))
+                    .put("body",reveal(c,cursor.getString(6),"history:"+id+":body",memo)).put("at",cursor.getLong(8)));
             }
         }
         return result;
