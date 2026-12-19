@@ -104,6 +104,11 @@ public final class MainActivity extends Activity {
         if(req==0) return;
         pendingRequest=0;
         Intent data=pendingData; pendingData=null;
+        if(req==AutoMedia.ACCESS){
+            boolean ok=AutoMedia.configureExpanded(this);
+            Toast.makeText(this,ok?"Acceso ampliado activado.":"No se concedió el permiso de almacenamiento.",Toast.LENGTH_LONG).show();
+            display("Privacidad");return;
+        }
         if(req==AutoMedia.PICK){
             if(pendingResult==RESULT_OK&&data!=null){
                 boolean ok=AutoMedia.configure(this,data.getData());
@@ -192,7 +197,27 @@ public final class MainActivity extends Activity {
                 a.setOnCheckedChangeListener((b,on)->{History.prefs(this).edit().putBoolean("capture_media",on).apply();AutoMedia.invalidate(this,"capture_media");});
                 LinearLayout sync=design.card(c);design.section(sync,"Multimedia automática");
                 design.note(sync,AutoMedia.status(this));
-                design.note(sync,"Autoriza únicamente la carpeta Media compartida de WhatsApp. Se guardan archivos nuevos normales, no estados ocultos, enviados ni carpetas privadas. Sin coincidencia única por nombre quedan en la biblioteca. Si hay chats excluidos, este motor se pausa para protegerlos.");
+                design.note(sync,"Copia archivos nuevos normales de las fuentes WhatsApp seleccionadas. Sin coincidencia única por nombre quedan en la biblioteca. No se accede a carpetas privadas, estados ocultos ni enviados. Las exclusiones de chats pausan ambos motores de carpeta.");
+                if(Build.VERSION.SDK_INT>=30){
+                    design.add(sync,design.button(AutoMedia.expanded(this)?"Revisar acceso total":"Activar acceso total",true,false,v->new AlertDialog.Builder(this)
+                        .setTitle("Acceso ampliado al almacenamiento")
+                        .setMessage("Android concede lectura y escritura del almacenamiento compartido. MsgBackup utilizará este permiso únicamente para leer y copiar archivos multimedia normales de WhatsApp y WhatsApp Business seleccionados como fuentes. No modifica originales, ni revisa otros archivos del teléfono. Puedes revocar el permiso en Android.")
+                        .setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(dlg,which)->{
+                            if(AutoMedia.expandedPermission()){
+                                if(!AutoMedia.expanded(this))AutoMedia.configureExpanded(this);
+                                else try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,android.net.Uri.parse("package:"+getPackageName())));}catch(ActivityNotFoundException ignored){}
+                                display("Privacidad");
+                            }else try{
+                                startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    android.net.Uri.parse("package:"+getPackageName())),AutoMedia.ACCESS);
+                            }catch(ActivityNotFoundException e){Toast.makeText(this,"Ajuste de acceso total no disponible",Toast.LENGTH_LONG).show();}
+                        }).show()),8);
+                    if(AutoMedia.expanded(this))design.add(sync,design.button("Desactivar acceso total en MsgBackup",false,false,v->{
+                        AutoMedia.leaveExpanded(this);
+                        Toast.makeText(this,"Modo ampliado desactivado. Puedes revocar el permiso en ajustes de Android.",Toast.LENGTH_LONG).show();
+                        display("Privacidad");
+                    }),8);
+                }
                 design.add(sync,design.button("Autorizar carpeta",true,false,v->new AlertDialog.Builder(this)
                     .setTitle("Guardar multimedia automáticamente")
                     .setMessage("Se creará una copia cifrada de los archivos nuevos de la carpeta compartida que elijas, incluso si no sabemos a qué chat pertenecen. No se modifican los originales. Puedes retirar el acceso cuando quieras.")
@@ -201,9 +226,9 @@ public final class MainActivity extends Activity {
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),AutoMedia.PICK);}
                         catch(ActivityNotFoundException e){Toast.makeText(this,"Selector no disponible",Toast.LENGTH_SHORT).show();}
                     }).show()),8);
-                if(AutoMedia.selected(this)!=null){
-                    design.add(sync,design.button("Buscar nuevos archivos",false,false,v->{AutoMedia.kick(this);Toast.makeText(this,"Revisión programada; consulta la biblioteca en unos segundos.",Toast.LENGTH_LONG).show();}),8);
-                    design.add(sync,design.button("Retirar acceso a la carpeta",false,false,v->{AutoMedia.disable(this);display("Privacidad");}),8);
+                if(AutoMedia.configured(this)){
+                    design.add(sync,design.button("Buscar nuevos archivos",false,false,v->{AutoMedia.rescan(this);Toast.makeText(this,"Revisión programada; consulta la biblioteca en unos segundos.",Toast.LENGTH_LONG).show();}),8);
+                    design.add(sync,design.button("Desactivar captura de carpetas",false,false,v->{AutoMedia.disable(this);display("Privacidad");}),8);
                 }
                 Switch ss=new Switch(this);ss.setText("Permitir capturas de pantalla");pad(ss,12);
                 ss.setChecked(getSharedPreferences("interface",0).getBoolean("screenshots",false));features.addView(ss);

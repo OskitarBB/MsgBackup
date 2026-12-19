@@ -6,6 +6,10 @@ import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.os.SystemClock;
+import android.os.Build;
+import android.os.Environment;
+import android.os.FileObserver;
+import android.webkit.MimeTypeMap;
 import org.json.*;
 import java.io.*;
 import java.util.*;
@@ -13,7 +17,7 @@ import java.util.concurrent.*;
 
 /** Opt-in, read-only backup of new files in a user-granted shared WhatsApp media directory. */
 final class AutoMedia {
-    static final int PICK=5130;
+    static final int PICK=5130, ACCESS=5131;
     private static final String WA="com.whatsapp", BUSINESS="com.whatsapp.w4b";
     private static final String ROOT="primary:Android/media/com.whatsapp/WhatsApp/Media";
     private static final String BUSINESS_ROOT="primary:Android/media/com.whatsapp.w4b/WhatsApp Business/Media";
@@ -23,6 +27,9 @@ final class AutoMedia {
         Thread t=new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);r.run();},"MsgBackup-media-sync");t.setDaemon(true);return t;});
     private static ScheduledFuture<?> pending,periodic;
     private static volatile long generation;
+    private static final Map<String,FileObserver> watchers=new HashMap<>();
+    private static final Map<String,Long> arrivals=new ConcurrentHashMap<>();
+    private static volatile boolean needsFull=true;
     private static SharedPreferences prefs(Context c){return c.getSharedPreferences("auto_shared_media",0);}
     private static String pkgFor(String id){
         for(String root:new String[]{ROOT,BUSINESS_ROOT}){
@@ -38,7 +45,7 @@ final class AutoMedia {
     }
     static boolean supported(String name){
         if(name==null||name.length()>180||name.startsWith(".")||name.contains("/")||name.contains("\\")||name.isEmpty())return false;
-        return name.toLowerCase(Locale.ROOT).matches(".+\\.(jpg|jpeg|png|webp|gif|heic|heif|avif|mp4|webm|3gp|mov|m4a|aac|ogg|opus|mp3|wav|flac|pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv|zip|rar|7z|vcf|odt|ods|odp)");
+        return name.toLowerCase(Locale.ROOT).matches(".+\\.(jpg|jpeg|png|webp|gif|heic|heif|avif|mp4|webm|3gp|3gpp|mov|mkv|m4v|m4a|aac|ogg|opus|mp3|wav|flac|amr|pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv|zip|rar|7z|vcf|odt|ods|odp)");
     }
     static boolean filenameMention(String body,String name){
         if(!supported(name)||body==null)return false;
@@ -75,6 +82,21 @@ final class AutoMedia {
         for(UriPermission p:c.getContentResolver().getPersistedUriPermissions())if(p.isReadPermission()&&tree.equals(p.getUri()))return true;
         return false;
     }
+    static boolean expanded(Context c){return prefs(c).getBoolean("expanded",false);}
+    static boolean expandedPermission(){return Build.VERSION.SDK_INT>=30&&Environment.isExternalStorageManager();}
+    static boolean configured(Context c){return expanded(c)||selected(c)!=null;}
+    static synchronized boolean configureExpanded(Context c){
+        if(!expandedPermission())return false;
+        stop();
+        if(!prefs(c).edit().putBoolean("expanded",true).putLong("since",System.currentTimeMillis()).commit())return false;
+        if(CaptureService.connected)start(c);
+        return true;
+    }
+    static synchronized void leaveExpanded(Context c){
+        stop();
+        prefs(c).edit().putBoolean("expanded",false).putLong("since",System.currentTimeMillis()).commit();
+        if(CaptureService.connected)start(c);
+    }
     static synchronized boolean configure(Context c,Uri tree){
         if(source(tree)==null)return false;
         ContentResolver resolver=c.getContentResolver();
@@ -82,8 +104,8 @@ final class AutoMedia {
             resolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
             if(!granted(c,tree))return false;
             Uri old=selected(c);
-            generation++;
-            if(!prefs(c).edit().clear().putString("tree",tree.toString()).putLong("since",System.currentTimeMillis()).commit())return false;
+            stop();
+            if(!prefs(c).edit().putBoolean("expanded",false).putString("tree",tree.toString()).putLong("since",System.currentTimeMillis()).commit())return false;
             if(old!=null&&!old.equals(tree))try{resolver.releasePersistableUriPermission(old,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(RuntimeException ignored){}
             if(CaptureService.connected)start(c);return true;
         }catch(RuntimeException e){return false;}
@@ -94,60 +116,106 @@ final class AutoMedia {
         if(tree!=null)try{c.getContentResolver().releasePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(RuntimeException ignored){}
     }
     static String status(Context c){
-        Uri tree=selected(c);
-        if(tree==null)return "Sin carpeta autorizada";
-        if(!granted(c,tree))return "Acceso revocado: selecciona la carpeta otra vez";
+        Uri tree=selected(c);boolean wide=expanded(c);
+        if(!wide&&tree==null)return "Sin carpeta autorizada";
+        if(wide&&!expandedPermission())return "Acceso ampliado revocado";
+        if(!wide&&!granted(c,tree))return "Acceso revocado: selecciona la carpeta otra vez";
         if(!History.prefs(c).getString("excluded","").trim().isEmpty())return "Pausado: existen exclusiones de conversaciones";
         if(!History.prefs(c).getBoolean("capture_media",false))return "Pausado: activa guardar adjuntos";
-        if(!enabled(c,tree))return "Pausado: necesita captura activa y fuente autorizada";
+        if(wide?(!enabled(c,WA,null)&&!enabled(c,BUSINESS,null)):!enabled(c,source(tree),tree))return "Pausado: necesita captura activa y fuente autorizada";
         if(prefs(c).getStringSet("seen",Collections.emptySet()).size()>=10000)return "Límite de catálogo automático alcanzado";
-        return "Carpeta autorizada · "+prefs(c).getLong("saved",0)+" archivos procesados";
+        return (wide?"Acceso ampliado activo":"Carpeta autorizada")+" · "+prefs(c).getLong("saved",0)+" archivos procesados";
     }
-    private static boolean enabled(Context c,Uri tree){
-        String pkg=source(tree);
-        return pkg!=null&&tree.equals(selected(c))&&granted(c,tree)&&CaptureService.connected&&CaptureService.visible(c)
-            &&History.captureAllowed(c,pkg)&&History.prefs(c).getBoolean("capture_media",false)
-            &&History.prefs(c).getString("excluded","").trim().isEmpty();
+    private static boolean enabled(Context c,String pkg,Uri tree){
+        if(pkg==null||!CaptureService.connected||!CaptureService.visible(c)||!History.captureAllowed(c,pkg)
+            ||!History.prefs(c).getBoolean("capture_media",false)||!History.prefs(c).getString("excluded","").trim().isEmpty())return false;
+        return tree==null?expanded(c)&&expandedPermission():!expanded(c)&&tree.equals(selected(c))&&granted(c,tree)&&pkg.equals(source(tree));
     }
     static synchronized void start(Context c){
         Context app=c.getApplicationContext();
-        if(selected(app)==null)return;
-        if(periodic==null||periodic.isDone())periodic=WORK.scheduleWithFixedDelay(()->scan(app),20,60,TimeUnit.SECONDS);
+        if(!configured(app))return;
+        if(periodic==null||periodic.isDone())periodic=WORK.scheduleWithFixedDelay(()->scan(app,true),20,60,TimeUnit.SECONDS);
         kick(app);
     }
+    private static synchronized void clearWatchers(){
+        for(FileObserver observer:watchers.values())observer.stopWatching();
+        watchers.clear();arrivals.clear();needsFull=true;
+    }
     static synchronized void stop(){
-        generation++;
+        generation++;clearWatchers();
         if(periodic!=null){periodic.cancel(false);periodic=null;}
         if(pending!=null){pending.cancel(false);pending=null;}
     }
     static synchronized void invalidate(Context c,String key){
-        generation++;
-        if(selected(c)!=null&&Arrays.asList("active","apps","capture_media","excluded").contains(key))
+        generation++;clearWatchers();
+        if(configured(c)&&Arrays.asList("active","apps","capture_media","excluded").contains(key))
             prefs(c).edit().putLong("since",System.currentTimeMillis()).commit();
         kick(c);
     }
     static synchronized void kick(Context c){
+        schedule(c,expanded(c)?2:10);
+    }
+    static synchronized void rescan(Context c){
+        needsFull=true;
+        kick(c);
+    }
+    private static synchronized void schedule(Context c,int delay){
         Context app=c.getApplicationContext();
-        if(selected(app)==null||!CaptureService.connected)return;
-        if(pending==null||pending.isDone())pending=WORK.schedule(()->scan(app),10,TimeUnit.SECONDS);
+        if(!configured(app)||!CaptureService.connected)return;
+        if(pending==null||pending.isDone())pending=WORK.schedule(()->{
+            synchronized(AutoMedia.class){pending=null;}
+            scan(app,false);
+        },delay,TimeUnit.SECONDS);
+    }
+    static String category(String name){
+        String n=name.toLowerCase(Locale.ROOT);
+        if(n.endsWith(".webp"))return "autoSticker";
+        if(n.matches(".+\\.(jpg|jpeg|png|gif|heic|heif|avif)"))return "autoImage";
+        if(n.matches(".+\\.(mp4|webm|3gp|3gpp|mov|mkv|m4v)"))return "autoVideo";
+        if(n.matches(".+\\.(m4a|aac|ogg|opus|mp3|wav|flac|amr)"))return "autoAudio";
+        return "autoDocument";
+    }
+    private static String mime(String name){
+        String ext=name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);
+        if(ext.equals("opus")||ext.equals("ogg"))return "audio/ogg";
+        if(ext.equals("amr"))return "audio/amr";
+        if(ext.equals("mkv"))return "video/x-matroska";
+        if(ext.equals("m4v"))return "video/mp4";
+        String value=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return value==null?"application/octet-stream":value;
+    }
+    // All file paths must stay below the known shared root; never follow links outside it.
+    static boolean allowedRelative(String relative){
+        if(relative==null||relative.indexOf('\\')>=0)return false;
+        String[] names=relative.split("/",-1);
+        if(names.length<2||names.length>3)return false;
+        String folder=names[0];
+        String kind=folder.startsWith("WhatsApp Business ")?folder.substring(18):folder.startsWith("WhatsApp ")?folder.substring(9):"";
+        if(!FOLDERS.contains(kind)||!supported(names[names.length-1]))return false;
+        return names.length==2||kind.equals("Voice Notes")&&names[1].matches("[0-9]{6,8}");
     }
     private static final class FileInfo{
-        String id,name,mime;long size,modified;
-        FileInfo(Cursor cur){id=cur.getString(0);name=cur.getString(1);mime=cur.getString(2);size=cur.getLong(3);modified=cur.getLong(4);}
+        String id,name,mime;long size,modified,arrival;File direct;
+        FileInfo(Cursor cur){id=cur.getString(0);name=cur.getString(1);mime=cur.getString(2);size=cur.getLong(3);modified=cur.getLong(4);arrival=modified;}
+        FileInfo(File root,File f,String rootId,long event)throws IOException{
+            direct=f;name=f.getName();mime=mime(name);size=f.length();modified=f.lastModified();
+            arrival=Math.max(modified,event);id=rootId+"/"+f.getPath().substring(root.getPath().length()+1);
+        }
         String key(){return CaptureService.digest(id,Long.toString(size),Long.toString(modified));}
+        boolean unchanged(){try{return direct==null||direct.isFile()&&direct.getCanonicalFile().equals(direct)&&direct.length()==size&&direct.lastModified()==modified;}catch(IOException e){return false;}}
     }
+    private static boolean canonical(File f){try{return f.getCanonicalFile().equals(f);}catch(IOException e){return false;}}
     private static void list(Context c,Uri tree,String parent,long since,long now,List<FileInfo> files,Set<String> seen,boolean root,long epoch){
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent);
         try(Cursor cur=c.getContentResolver().query(children,new String[]{Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED},null,null,null)){
             if(cur==null)throw new IllegalStateException("Proveedor no disponible");
             int count=0;
             while(cur.moveToNext()&&++count<=20000){
-                if(epoch!=generation||(count%64==1&&!enabled(c,tree)))return;
+                if(epoch!=generation||(count%64==1&&!enabled(c,source(tree),tree)))return;
                 FileInfo f=new FileInfo(cur);
                 if(f.id==null||f.name==null||!f.id.equals(parent+"/"+f.name))continue;
                 if(Document.MIME_TYPE_DIR.equals(f.mime)){
                     if(root&&pkgFor(f.id)!=null)list(c,tree,f.id,since,now,files,seen,false,epoch);
-                    // Voice notes may be stored in dated subfolders, deliberately limited to one level.
                     else if(parent.endsWith(" Voice Notes")&&f.name.matches("[0-9]{6,8}"))list(c,tree,f.id,since,now,files,seen,false,epoch);
                 }else if(supported(f.name)&&f.size>0&&f.size<=MAX&&f.modified>=since&&f.modified<=now-8000L){
                     if(!seen.contains(f.key())&&files.size()<3000)files.add(f);
@@ -156,61 +224,149 @@ final class AutoMedia {
             if(count>20000||files.size()>=3000)CaptureDiagnostics.add(c,"autoLimit");
         }
     }
-    private static boolean live(Context c,Uri tree,long epoch){return epoch==generation&&enabled(c,tree);}
-    private static void scan(Context c){
-        Uri tree=selected(c);long epoch=generation;
-        try{
-            if(!live(c,tree,epoch))return;
-            long since=prefs(c).getLong("since",0);if(since<=0)return;
-            long now=System.currentTimeMillis();
-            Set<String> seen=new HashSet<>(prefs(c).getStringSet("seen",Collections.emptySet()));
-            if(seen.size()>=10000){CaptureDiagnostics.add(c,"autoLimit");return;}
-            List<FileInfo> files=new ArrayList<>();String parent=DocumentsContract.getTreeDocumentId(tree),pkg=source(tree);
-            list(c,tree,parent,since,now,files,seen,parent.equals(ROOT)||parent.equals(BUSINESS_ROOT),epoch);
-            files.sort(Comparator.comparingLong((FileInfo f)->f.modified).thenComparing(f->f.id));
-            Map<String,Integer> names=new HashMap<>();
-            for(FileInfo f:files)names.merge(f.name.toLowerCase(Locale.ROOT),1,Integer::sum);
-            JSONArray rows=null;Media media=new Media(c);int processed=0;long bytes=0;
-            for(FileInfo f:files){
-                if(!live(c,tree,epoch)||processed>=12||bytes>=MAX||seen.size()>=10000)break;
-                String key=f.key();if(seen.contains(key))continue;
-                if(c.getFilesDir().getUsableSpace()<FREE+f.size){CaptureDiagnostics.add(c,"autoLimit");break;}
-                processed++;bytes+=f.size;
-                try{
-                    Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,f.id);
-                    if(!live(c,tree,epoch))return;
-                    String hash;
-                    try(InputStream raw=c.getContentResolver().openInputStream(doc)){
-                        if(raw==null)throw new IOException("Archivo no disponible");
-                        InputStream guarded=new FilterInputStream(raw){
-                            private long nextCheck;
-                            private void check()throws IOException{
-                                long now=SystemClock.elapsedRealtime();
-                                if(epoch!=generation||now>=nextCheck&&!live(c,tree,epoch))throw new IOException("Captura pausada");
-                                if(now>=nextCheck)nextCheck=now+250;
-                            }
-                            @Override public int read()throws IOException{check();return in.read();}
-                            @Override public int read(byte[] b,int off,int len)throws IOException{check();return in.read(b,off,len);}
-                        };
-                        hash=media.importStream(guarded,f.name,f.mime,false,f.modified,false,()->live(c,tree,epoch),f.size);
-                    }
-                    if(!live(c,tree,epoch))return;
-                    synchronized(AutoMedia.class){
-                        if(!live(c,tree,epoch))return;
-                        seen.add(key);
-                        if(!prefs(c).edit().putStringSet("seen",new HashSet<>(seen)).putLong("saved",prefs(c).getLong("saved",0)+1).commit())throw new IOException("No se pudo registrar el archivo");
-                    }
-                    CaptureDiagnostics.add(c,"autoSaved");
-                    if(names.get(f.name.toLowerCase(Locale.ROOT))==1){
-                        if(rows==null)rows=History.query(c,"pkg=? AND at>=? AND kind<>? AND kind<>?",new String[]{pkg,Long.toString(Math.max(since,now-600000L)),History.REMOVE,History.GROUP},"300");
-                        String id=rows.length()>=300?null:uniqueCandidate(rows,pkg,f.name,f.modified);
-                        if(id!=null&&live(c,tree,epoch)&&History.contains(c,id)){ChatLinks.addFolder(c,id,hash);CaptureDiagnostics.add(c,"autoLinked");}
-                        else CaptureDiagnostics.add(c,"autoPending");
-                    }else CaptureDiagnostics.add(c,"autoPending");
-                    LocalEvents.changed();
-                }catch(Exception e){if(live(c,tree,epoch))CaptureDiagnostics.add(c,"autoError");}
+    private static synchronized void watch(Context c,File directory,long epoch){
+        if(epoch!=generation||watchers.size()>=64||watchers.containsKey(directory.getPath())||!canonical(directory))return;
+        Context app=c.getApplicationContext();
+        FileObserver observer=new FileObserver(directory.getPath(),FileObserver.CLOSE_WRITE|FileObserver.MOVED_TO|FileObserver.CREATE){
+            @Override public void onEvent(int event,String path){
+                synchronized(AutoMedia.class){
+                    if(epoch!=generation||path==null||!expandedPermission()||!expanded(app))return;
+                    if((event&(FileObserver.CLOSE_WRITE|FileObserver.MOVED_TO))!=0&&supported(path)&&arrivals.size()<2048){
+                        arrivals.put(new File(directory,path).getPath(),System.currentTimeMillis());
+                        CaptureDiagnostics.add(app,"autoEvent");
+                    }else if(path.matches("[0-9]{6,8}")||path.startsWith("WhatsApp "))needsFull=true;
+                    schedule(app,3);
+                }
             }
-            CaptureDiagnostics.add(c,"autoScan");
+        };
+        try{observer.startWatching();watchers.put(directory.getPath(),observer);}catch(RuntimeException ignored){}
+    }
+    private static void directList(Context c,String pkg,File root,File directory,String rootId,long since,long now,List<FileInfo> files,Set<String> seen,long epoch,boolean voice,boolean monitor)throws IOException{
+        if(!live(c,pkg,null,epoch)||!directory.isDirectory()||!canonical(directory))return;
+        if(monitor)watch(c,directory,epoch);
+        File[] children=directory.listFiles();if(children==null)return;
+        int count=0;
+        for(File f:children){
+            if(++count>20000||files.size()>=3000){CaptureDiagnostics.add(c,"autoLimit");break;}
+            if(epoch!=generation||(count%64==1&&!enabled(c,pkg,null)))return;
+            if(f.isDirectory()&&voice&&f.getName().matches("[0-9]{6,8}")){
+                // Watch only current/recent dated voice-note directories; periodic scans still cover older ones.
+                boolean recent=now-f.lastModified()<7*86400000L;
+                directList(c,pkg,root,f,rootId,since,now,files,seen,epoch,false,recent);
+                continue;
+            }
+            if(!f.isFile()||!canonical(f))continue;
+            String relative=f.getPath().substring(root.getPath().length()+1);
+            if(!allowedRelative(relative))continue;
+            FileInfo info=new FileInfo(root,f,rootId,arrivals.getOrDefault(f.getPath(),0L));
+            if(info.size>0&&info.size<=MAX&&info.arrival>=since&&info.arrival<=now&&!seen.contains(info.key())){
+                if(info.modified<=now-2000L)files.add(info);
+                else schedule(c,3);
+            }
+        }
+    }
+    private static void expandedList(Context c,String pkg,long since,long now,List<FileInfo> files,Set<String> seen,long epoch,boolean full)throws IOException{
+        String id=pkg.equals(WA)?ROOT:BUSINESS_ROOT;
+        File volume=Environment.getExternalStorageDirectory().getCanonicalFile();
+        File root=new File(volume,id.substring("primary:".length()));
+        if(!root.isDirectory()||!canonical(root)){CaptureDiagnostics.add(c,"autoRootMissing");return;}
+        // Process explicit close/write events first, independently of directory size.
+        for(Map.Entry<String,Long> event:arrivals.entrySet()){
+            if(!live(c,pkg,null,epoch))return;
+            String path=event.getKey();
+            if(!path.startsWith(root.getPath()+"/")||event.getValue()<since||!allowedRelative(path.substring(root.getPath().length()+1)))continue;
+            File f=new File(path);
+            if(!f.isFile()||!canonical(f))continue;
+            FileInfo info=new FileInfo(root,f,id,event.getValue());
+            if(seen.contains(info.key())){arrivals.remove(path,event.getValue());continue;}
+            if(info.size>0&&info.size<=MAX&&info.arrival<=now){
+                if(info.modified<=now-2000L)files.add(info);
+                else schedule(c,3);
+            }
+        }
+        if(full){
+            String prefix=pkg.equals(WA)?"WhatsApp ":"WhatsApp Business ";
+            watch(c,root,epoch);
+            for(String type:FOLDERS){
+                File folder=new File(root,prefix+type);
+                directList(c,pkg,root,folder,id,since,now,files,seen,epoch,type.equals("Voice Notes"),true);
+            }
+        }
+        Map<String,FileInfo> unique=new LinkedHashMap<>();
+        for(FileInfo file:files)unique.putIfAbsent(file.key(),file);
+        files.clear();files.addAll(unique.values());
+    }
+    private static boolean live(Context c,String pkg,Uri tree,long epoch){return epoch==generation&&enabled(c,pkg,tree);}
+    private static void scan(Context c,boolean full){
+        long epoch=generation;
+        try{
+            long expired=System.currentTimeMillis()-600000L;
+            arrivals.entrySet().removeIf(e->e.getValue()<expired);
+            if(expanded(c)){
+                synchronized(AutoMedia.class){full=full||needsFull;needsFull=false;}
+                if(!expandedPermission()){clearWatchers();return;}
+                boolean any=false;
+                for(String pkg:new String[]{WA,BUSINESS})if(live(c,pkg,null,epoch)){any=true;scanSource(c,pkg,null,epoch,full);}
+                if(!any)clearWatchers();
+            }else{
+                Uri tree=selected(c);String pkg=source(tree);
+                if(live(c,pkg,tree,epoch))scanSource(c,pkg,tree,epoch,true);
+            }
         }catch(Exception e){CaptureDiagnostics.add(c,"autoError");}
+    }
+    private static void scanSource(Context c,String pkg,Uri tree,long epoch,boolean full)throws Exception{
+        long since=prefs(c).getLong("since",0);if(since<=0)return;
+        long now=System.currentTimeMillis();
+        Set<String> seen=new HashSet<>(prefs(c).getStringSet("seen",Collections.emptySet()));
+        if(seen.size()>=10000){CaptureDiagnostics.add(c,"autoLimit");return;}
+        List<FileInfo> files=new ArrayList<>();
+        if(tree==null)expandedList(c,pkg,since,now,files,seen,epoch,full);
+        else{
+            String parent=DocumentsContract.getTreeDocumentId(tree);
+            list(c,tree,parent,since,now,files,seen,parent.equals(ROOT)||parent.equals(BUSINESS_ROOT),epoch);
+        }
+        files.sort(Comparator.comparingLong((FileInfo f)->f.arrival).thenComparing(f->f.id));
+        Map<String,Integer> names=new HashMap<>();
+        for(FileInfo f:files)names.merge(f.name.toLowerCase(Locale.ROOT),1,Integer::sum);
+        JSONArray rows=null;Media media=new Media(c);int processed=0;long bytes=0;
+        for(FileInfo f:files){
+            if(!live(c,pkg,tree,epoch)||processed>=12||bytes>=MAX||seen.size()>=10000)break;
+            String key=f.key();if(seen.contains(key))continue;
+            if(c.getFilesDir().getUsableSpace()<FREE+f.size){CaptureDiagnostics.add(c,"autoLimit");break;}
+            processed++;bytes+=f.size;
+            try{
+                if(!f.unchanged()||!live(c,pkg,tree,epoch))continue;
+                String hash;
+                try(InputStream raw=f.direct!=null?new FileInputStream(f.direct):c.getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree,f.id))){
+                    if(raw==null)throw new IOException("Archivo no disponible");
+                    InputStream guarded=new FilterInputStream(raw){
+                        private long nextCheck;
+                        private void check()throws IOException{
+                            long time=SystemClock.elapsedRealtime();
+                            if(epoch!=generation||time>=nextCheck&&!live(c,pkg,tree,epoch))throw new IOException("Captura pausada");
+                            if(time>=nextCheck)nextCheck=time+250;
+                        }
+                        @Override public int read()throws IOException{check();return in.read();}
+                        @Override public int read(byte[] b,int off,int len)throws IOException{check();return in.read(b,off,len);}
+                    };
+                    hash=media.importStream(guarded,f.name,f.mime,false,f.arrival,false,()->live(c,pkg,tree,epoch)&&f.unchanged(),f.size);
+                }
+                synchronized(AutoMedia.class){
+                    if(!live(c,pkg,tree,epoch))return;
+                    seen.add(key);
+                    if(!prefs(c).edit().putStringSet("seen",new HashSet<>(seen)).putLong("saved",prefs(c).getLong("saved",0)+1).commit())throw new IOException("No se pudo registrar el archivo");
+                    if(f.direct!=null)arrivals.remove(f.direct.getPath());
+                }
+                CaptureDiagnostics.add(c,"autoSaved");CaptureDiagnostics.add(c,category(f.name));
+                if(names.get(f.name.toLowerCase(Locale.ROOT))==1){
+                    if(rows==null)rows=History.query(c,"pkg=? AND at>=? AND kind<>? AND kind<>?",new String[]{pkg,Long.toString(Math.max(since,now-600000L)),History.REMOVE,History.GROUP},"300");
+                    String id=rows.length()>=300?null:uniqueCandidate(rows,pkg,f.name,f.arrival);
+                    if(id!=null&&live(c,pkg,tree,epoch)&&History.contains(c,id)){ChatLinks.addFolder(c,id,hash);CaptureDiagnostics.add(c,"autoLinked");}
+                    else CaptureDiagnostics.add(c,"autoPending");
+                }else CaptureDiagnostics.add(c,"autoPending");
+                LocalEvents.changed();
+            }catch(Exception e){if(live(c,pkg,tree,epoch))CaptureDiagnostics.add(c,"autoError");}
+        }
+        CaptureDiagnostics.add(c,"autoScan");
     }
 }

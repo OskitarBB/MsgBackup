@@ -160,6 +160,15 @@ public final class Checks extends Instrumentation {
             check(AutoMedia.source(android.net.Uri.parse(publicTree.toString()+"%2FWhatsApp%20Images%2FSent"))==null,"Sent directory refused");
             check(AutoMedia.supported("ejemplo.webp")&&AutoMedia.supported("nota.opus")&&AutoMedia.supported("documento.pdf"),"Media extensions accepted");
             check(!AutoMedia.supported(".foto.jpg")&&!AutoMedia.supported("carpeta/foto.jpg")&&!AutoMedia.supported("archivo.apk"),"Hidden, path and executable refused");
+            check(AutoMedia.allowedRelative("WhatsApp Video/prueba.mp4")&&AutoMedia.allowedRelative("WhatsApp Business Documents/informe.pdf"),"Expanded shared media paths accepted");
+            check(AutoMedia.allowedRelative("WhatsApp Voice Notes/202650/nota.opus"),"Dated voice note directory accepted");
+            check(!AutoMedia.allowedRelative("WhatsApp Images/Sent/foto.jpg")&&!AutoMedia.allowedRelative("WhatsApp Video/Private/video.mp4"),"Sent and private folders rejected");
+            check(!AutoMedia.allowedRelative(".Statuses/estado.jpg")&&!AutoMedia.allowedRelative("../foto.jpg")&&!AutoMedia.allowedRelative("WhatsApp Images/../foto.jpg"),"Hidden and traversal paths rejected");
+            check(!AutoMedia.allowedRelative("WhatsApp Documents/archivo.apk")&&!AutoMedia.allowedRelative("Camera/foto.jpg"),"Executable and unrelated folders rejected");
+            check(AutoMedia.category("prueba.mp4").equals("autoVideo")&&AutoMedia.category("nota.opus").equals("autoAudio")&&AutoMedia.category("informe.pdf").equals("autoDocument"),"Separate media type diagnostics");
+            check(AutoMedia.category("foto.jpg").equals("autoImage")&&AutoMedia.category("sticker.webp").equals("autoSticker"),"Image and WebP diagnostics");
+            check(AutoMedia.supported("video.mkv")&&AutoMedia.supported("voz.amr")&&AutoMedia.supported("video.3gpp"),"Additional video and audio formats");
+
             check(AutoMedia.filenameMention("Archivo: informe.pdf","informe.pdf")&&!AutoMedia.filenameMention("Otro informe.pdf.zip","informe.pdf"),"Exact file name boundary");
             JSONObject candidate=new JSONObject(record.toString()).put("pkg","com.whatsapp").put("body","Documento: informe.pdf");
             check(id.equals(AutoMedia.uniqueCandidate(new JSONArray().put(candidate),"com.whatsapp","informe.pdf",now)),"Unique explicit filename candidate");
