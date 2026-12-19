@@ -16,7 +16,7 @@ import java.util.concurrent.*;
 
 public final class MediaScreen {
     private static final int PICK_FILES=4101, PICK_STATUS=4102;
-    private static final String[] FILTERS={"Todos","Favoritos","Imágenes","Videos","Audios","Documentos","Comprimidos"};
+    private static final String[] FILTERS={"Todos","Favoritos","Imágenes","Videos","Audios","Documentos","Comprimidos","Sin asociar"};
     private final Activity activity;
     private final Media media;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
@@ -72,13 +72,14 @@ public final class MediaScreen {
         });
         refresh();return root;
     }
-    private void refresh(){
+    void refresh(){
         if(closed || list==null)return;
         final int request=++generation; final String term=search,type=filter; final boolean states=statuses;
         io.execute(()->{
             try {
                 List<Media.Item> items=media.list(states,term);
-                if(!type.equals("Todos")) items.removeIf(i->type.equals("Favoritos")?!i.favorite:!Media.kind(i.mime).equals(type));
+                if(type.equals("Sin asociar")){Set<String> linked=ChatLinks.linkedHashes(activity);items.removeIf(i->linked.contains(i.hash));}
+                else if(!type.equals("Todos")) items.removeIf(i->type.equals("Favoritos")?!i.favorite:!Media.kind(i.mime).equals(type));
                 activity.runOnUiThread(()->{
                     if(closed||request!=generation)return;
                     list.setAdapter(new Rows(items));

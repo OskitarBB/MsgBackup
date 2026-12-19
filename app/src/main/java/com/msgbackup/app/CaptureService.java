@@ -28,6 +28,8 @@ public final class CaptureService extends NotificationListenerService implements
         final String id=History.uuid();
         String topic="", previous="";
         final Set<String> seen=new HashSet<>();
+        final Map<String,String> ids=new HashMap<>();
+        String lastId;
         boolean written;
     }
     @Override public void onCreate() {
@@ -48,23 +50,23 @@ public final class CaptureService extends NotificationListenerService implements
     @Override public void onListenerConnected() {
         super.onListenerConnected(); connected=true; CaptureDiagnostics.add(this,"connected");
         handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }});
-        syncIndicator(); LocalEvents.changed();
+        syncIndicator(); AutoMedia.start(this); LocalEvents.changed();
     }
     @Override public void onListenerDisconnected() {
-        connected=false; generation++; CaptureDiagnostics.add(this,"disconnected");
+        connected=false; generation++; AutoMedia.stop(); CaptureDiagnostics.add(this,"disconnected");
         handler.post(streams::clear); syncIndicator();
         super.onListenerDisconnected(); LocalEvents.changed();
         reconnect(this);
     }
     @Override public void onDestroy() {
-        connected=false; generation++;
+        connected=false; generation++; AutoMedia.stop();
         History.prefs(this).unregisterOnSharedPreferenceChangeListener(this);
         handler.removeCallbacksAndMessages(null); worker.quitSafely();
         getSystemService(NotificationManager.class).cancel(INDICATOR);
         super.onDestroy();
     }
     @Override public void onSharedPreferenceChanged(SharedPreferences p,String key) {
-        generation++; handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }}); syncIndicator(); LocalEvents.changed();
+        generation++; AutoMedia.invalidate(this,key); handler.post(()->{streams.clear(); try{History.prune(this);}catch(RuntimeException unavailable){ /* fail closed */ }}); syncIndicator(); LocalEvents.changed();
     }
     static void reconnect(Context c){
         if(connected || !History.granted(c) || !History.prefs(c).getBoolean("active",false))return;
@@ -114,6 +116,7 @@ public final class CaptureService extends NotificationListenerService implements
                 }
                 if(!remove)CaptureDiagnostics.add(this,"processed");
                 record(sbn,remove);
+                if(!remove)AutoMedia.kick(this);
             }catch(RuntimeException failure){
                 CaptureDiagnostics.add(this,History.storageUnavailable?"storage":"error");
                 if(History.storageUnavailable)syncIndicator();
@@ -123,7 +126,7 @@ public final class CaptureService extends NotificationListenerService implements
     private void captureAttachment(String pkg,String topic,String sender,String id,Uri uri,String mime){
         // Only a URI explicitly published as message data, owned by the selected source,
         // and already readable under normal Android access checks. Never scan storage.
-        if(uri==null||!History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
+        if(uri==null||!History.contains(this,id)||!History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
         CaptureDiagnostics.add(this,"mediaUri");
         if(!History.prefs(this).getBoolean("capture_media",false)){CaptureDiagnostics.add(this,"mediaOff");return;}
         if(mime==null||!"content".equals(uri.getScheme())){CaptureDiagnostics.add(this,"mediaDenied");return;}
@@ -144,14 +147,28 @@ public final class CaptureService extends NotificationListenerService implements
     }
     // BigPictureStyle can publish a visible bitmap even without a readable file URI.
     // This is explicitly a preview, never a claim that the original file was recovered.
+    static Bitmap previewBitmap(Context context,Bundle extras){
+        Object value=extras.getParcelable(Notification.EXTRA_PICTURE);
+        if(value instanceof Bitmap)return (Bitmap)value;
+        if(Build.VERSION.SDK_INT>=31){
+            Object pictureIcon=extras.getParcelable(Notification.EXTRA_PICTURE_ICON);
+            if(pictureIcon instanceof android.graphics.drawable.Icon){
+                android.graphics.drawable.Icon icon=(android.graphics.drawable.Icon)pictureIcon;
+                if(icon.getType()==android.graphics.drawable.Icon.TYPE_BITMAP){
+                    android.graphics.drawable.Drawable drawable=icon.loadDrawable(context);
+                    if(drawable instanceof android.graphics.drawable.BitmapDrawable)return ((android.graphics.drawable.BitmapDrawable)drawable).getBitmap();
+                }
+            }
+        }
+        return null;
+    }
     private void capturePreview(Bundle extras,String pkg,String topic,String sender,String id){
         if(id==null||!History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
         try{
-            Object value=extras.getParcelable(Notification.EXTRA_PICTURE);
-            if(!(value instanceof Bitmap))return;
+            Bitmap picture=previewBitmap(this,extras);
+            if(picture==null||!History.contains(this,id))return;
             CaptureDiagnostics.add(this,"mediaPreview");
             if(!History.prefs(this).getBoolean("capture_media",false)){CaptureDiagnostics.add(this,"mediaOff");return;}
-            Bitmap picture=(Bitmap)value;
             if(picture.getWidth()<1||picture.getHeight()<1)return;
             float factor=Math.min(1f,1024f/Math.max(picture.getWidth(),picture.getHeight()));
             Bitmap scaled=factor<1f?Bitmap.createScaledBitmap(picture,Math.max(1,Math.round(picture.getWidth()*factor)),
@@ -221,19 +238,29 @@ public final class CaptureService extends NotificationListenerService implements
                 if(!fresh)CaptureDiagnostics.add(this,"duplicate");
                 if(fresh) {
                     String id=History.observe(this,s.id,pkg,source,topic,sender,text,History.MESSAGE,time,false);
-                    if(id!=null){s.written=true;captureAttachment(pkg,topic,sender,id,attachment,mime);
+                    if(id!=null){s.written=true;s.ids.put(signature,id);captureAttachment(pkg,topic,sender,id,attachment,mime);
                         if(items.length==1&&attachment==null)capturePreview(b,pkg,topic,sender,id);
+                    }
+                }else if(History.prefs(this).getBoolean("capture_media",false)){
+                    String id=s.ids.get(signature);
+                    if(id!=null&&ChatLinks.get(this,id).isEmpty()){
+                        if(attachment!=null)captureAttachment(pkg,topic,sender,id,attachment,mime);
+                        else if(items.length==1)capturePreview(b,pkg,topic,sender,id);
                     }
                 }
             }
-            s.seen.clear(); s.seen.addAll(current);
+            s.seen.clear(); s.seen.addAll(current);s.ids.keySet().retainAll(current);
             return;
         }
         String signature=digest(topic,body,String.valueOf(summary));
-        if(signature.equals(s.previous)){CaptureDiagnostics.add(this,"duplicate");return;}
+        if(signature.equals(s.previous)){
+            CaptureDiagnostics.add(this,"duplicate");
+            if(!summary&&s.lastId!=null&&History.prefs(this).getBoolean("capture_media",false)&&ChatLinks.get(this,s.lastId).isEmpty())capturePreview(b,pkg,topic,"",s.lastId);
+            return;
+        }
         String kind=summary?History.GROUP:(s.written?History.UPDATE:History.POST);
         String id=History.observe(this,s.id,pkg,source,topic,"",body,kind,0,s.written);
         if(id!=null&&!summary)capturePreview(b,pkg,topic,"",id);
-        s.previous=signature; s.written=id!=null||s.written;
+        s.previous=signature; s.lastId=id; s.written=id!=null||s.written;
     }
 }

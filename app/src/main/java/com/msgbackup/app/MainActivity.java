@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     private int pendingRequest, pendingResult;
     private int paper, ink, muted, card, accent;
     private TextView liveStatus;
-    private final LocalEvents.Listener chatChanged=(pkg,topic)->{if(chats!=null)chats.dataChanged(pkg,topic,!gated&&page.equals("Inicio"));};
+    private final LocalEvents.Listener chatChanged=(pkg,topic)->{if(chats!=null)chats.dataChanged(pkg,topic,!gated&&page.equals("Inicio"));if(pkg==null&&!gated&&page.equals("Archivos")&&media!=null)media.refresh();};
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         public void run() {
@@ -58,7 +58,7 @@ public final class MainActivity extends Activity {
     private boolean locked() { return getSharedPreferences("interface",0).getBoolean("lock",false) && !unlocked; }
     @Override protected void onResume() {
         super.onResume();
-        LocalEvents.add(chatChanged);CaptureService.reconnect(this);
+        LocalEvents.add(chatChanged);CaptureService.reconnect(this);AutoMedia.kick(this);
         if (locked()) { gate(); if (!verifying) verify(); }
         else {
             chats.resumeCache();
@@ -104,6 +104,13 @@ public final class MainActivity extends Activity {
         if(req==0) return;
         pendingRequest=0;
         Intent data=pendingData; pendingData=null;
+        if(req==AutoMedia.PICK){
+            if(pendingResult==RESULT_OK&&data!=null){
+                boolean ok=AutoMedia.configure(this,data.getData());
+                Toast.makeText(this,ok?"Carpeta autorizada. Se copiarán archivos nuevos.":"Elige la carpeta Media compartida de WhatsApp o una de sus carpetas admitidas.",Toast.LENGTH_LONG).show();
+            }
+            display("Privacidad");return;
+        }
         if(!chats.result(req,pendingResult,data)&&!backup.onActivityResult(req,pendingResult,data)) media.onResult(req,pendingResult,data);
     }
     private int dp(int v){return (int)(getResources().getDisplayMetrics().density*v+0.5f);}
@@ -182,7 +189,22 @@ public final class MainActivity extends Activity {
                 Switch a=new Switch(this);a.setText("Guardar adjuntos y vistas previas disponibles");pad(a,12);
                 a.setChecked(History.prefs(this).getBoolean("capture_media",false));features.addView(a);
                 design.note(features,"Solo archivos y vistas previas publicados por la fuente autorizada. No se accede a carpetas privadas.");
-                a.setOnCheckedChangeListener((b,on)->History.prefs(this).edit().putBoolean("capture_media",on).apply());
+                a.setOnCheckedChangeListener((b,on)->{History.prefs(this).edit().putBoolean("capture_media",on).apply();AutoMedia.invalidate(this,"capture_media");});
+                LinearLayout sync=design.card(c);design.section(sync,"Multimedia automática");
+                design.note(sync,AutoMedia.status(this));
+                design.note(sync,"Autoriza únicamente la carpeta Media compartida de WhatsApp. Se guardan archivos nuevos normales, no estados ocultos, enviados ni carpetas privadas. Sin coincidencia única por nombre quedan en la biblioteca. Si hay chats excluidos, este motor se pausa para protegerlos.");
+                design.add(sync,design.button("Autorizar carpeta",true,false,v->new AlertDialog.Builder(this)
+                    .setTitle("Guardar multimedia automáticamente")
+                    .setMessage("Se creará una copia cifrada de los archivos nuevos de la carpeta compartida que elijas, incluso si no sabemos a qué chat pertenecen. No se modifican los originales. Puedes retirar el acceso cuando quieras.")
+                    .setNegativeButton("Cancelar",null).setPositiveButton("Elegir carpeta",(dlg,which)->{
+                        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),AutoMedia.PICK);}
+                        catch(ActivityNotFoundException e){Toast.makeText(this,"Selector no disponible",Toast.LENGTH_SHORT).show();}
+                    }).show()),8);
+                if(AutoMedia.selected(this)!=null){
+                    design.add(sync,design.button("Buscar nuevos archivos",false,false,v->{AutoMedia.kick(this);Toast.makeText(this,"Revisión programada; consulta la biblioteca en unos segundos.",Toast.LENGTH_LONG).show();}),8);
+                    design.add(sync,design.button("Retirar acceso a la carpeta",false,false,v->{AutoMedia.disable(this);display("Privacidad");}),8);
+                }
                 Switch ss=new Switch(this);ss.setText("Permitir capturas de pantalla");pad(ss,12);
                 ss.setChecked(getSharedPreferences("interface",0).getBoolean("screenshots",false));features.addView(ss);
                 ss.setOnCheckedChangeListener((b,on)->{

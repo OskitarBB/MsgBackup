@@ -59,7 +59,7 @@ public final class HistoryScreen {
                     return;
                 }
             }
-            prefs.edit().putBoolean("active",!active).apply(); privacy(a,p);
+            prefs.edit().putBoolean("active",!active).apply();AutoMedia.invalidate(a,"active"); privacy(a,p);
         });
         ui.section(p,"Aplicaciones autorizadas");
         Set<String> allowed=History.allowed(a);
@@ -72,13 +72,13 @@ public final class HistoryScreen {
                 String key=pkg.getText().toString().trim();
                 if(!History.PACKAGE.matcher(key).matches() || key.equals(a.getPackageName()) || key.length()>255){notice(a,"Identificador no válido.");return;}
                 Set<String> next=History.allowed(a); next.add(key);
-                prefs.edit().putStringSet("apps",next).apply(); privacy(a,p);
+                prefs.edit().putStringSet("apps",next).apply();AutoMedia.invalidate(a,"apps"); privacy(a,p);
             }).show();
         });
         ui.section(p,"Conversaciones excluidas");
         text(a,p,"Escribe un nombre o fragmento por línea. Se compara con el título y el remitente visibles.",15);
         EditText excluded=ui.field("Nombre visible",prefs.getString("excluded",""),false); excluded.setMinLines(2); excluded.setGravity(Gravity.TOP); ui.add(p,excluded,8);
-        button(a,p,"Guardar exclusiones",()->{prefs.edit().putString("excluded",excluded.getText().toString()).apply();notice(a,"Exclusiones guardadas.");});
+        button(a,p,"Guardar exclusiones",()->{prefs.edit().putString("excluded",excluded.getText().toString()).apply();AutoMedia.invalidate(a,"excluded");notice(a,"Exclusiones guardadas.");});
         ui.section(p,"Retención del historial");
         button(a,p,"Conservar "+History.days(a)+" días",()->{
             int[] days={1,7,30,90,365};
@@ -104,7 +104,7 @@ public final class HistoryScreen {
         new AlertDialog.Builder(a).setTitle("Fuentes autorizadas").setMultiChoiceItems(names,checked,(d,i,on)->{
             if(on)selected.add(keys[i]);else selected.remove(keys[i]);
         }).setNegativeButton("Cancelar",null).setPositiveButton("Guardar",(d,i)->{
-            History.prefs(a).edit().putStringSet("apps",selected).apply();privacy(a,p);
+            History.prefs(a).edit().putStringSet("apps",selected).apply();AutoMedia.invalidate(a,"apps");privacy(a,p);
         }).show();
     }
     public static void history(Activity a,LinearLayout p){ show(a,p,"","",0,0,true,0); }

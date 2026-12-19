@@ -185,18 +185,26 @@ public final class Media {
         }
     }
     public String importStream(InputStream in,String name,String mime,boolean status,long date,boolean favorite) throws Exception {
+        return importStream(in,name,mime,status,date,favorite,()->true);
+    }
+    String importStream(InputStream in,String name,String mime,boolean status,long date,boolean favorite,java.util.function.BooleanSupplier permitted) throws Exception {
+        return importStream(in,name,mime,status,date,favorite,permitted,-1);
+    }
+    String importStream(InputStream in,String name,String mime,boolean status,long date,boolean favorite,java.util.function.BooleanSupplier permitted,long expectedSize) throws Exception {
         name=cleanName(name); mime=cleanMime(mime,name);
         if(status && !(mime.startsWith("image/")||mime.startsWith("video/"))) throw new IOException("Selecciona una imagen o un video");
-        synchronized(LOCK) {
-            File tmp=File.createTempFile("vault-",".part",dir());
-            try {
-                MediaVault.Result result=MediaVault.write(ctx,in,tmp);String hash=result.hash;
+        File tmp=File.createTempFile("vault-",".part",dir());
+        try{
+            MediaVault.Result result=MediaVault.write(ctx,in,tmp);String hash=result.hash;
+            if(expectedSize>=0&&result.size!=expectedSize)throw new IOException("El tamaño del archivo cambió");
+            synchronized(LOCK){
+                if(!permitted.getAsBoolean())throw new IOException("Importación cancelada");
                 ContentValues row=values(hash,name,mime,result.size,date,status,favorite);
                 List<File> created=new ArrayList<>();
                 try { install(row,tmp,created); } catch(Exception e) { for(File f:created) f.delete(); throw e; }
-                return hash;
-            } finally {tmp.delete();}
-        }
+            }
+            return hash;
+        } finally {tmp.delete();}
     }
     private ContentValues values(String hash,String name,String mime,long size,long date,boolean status,boolean favorite) {
         ContentValues v=new ContentValues();

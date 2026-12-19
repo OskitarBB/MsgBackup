@@ -152,6 +152,47 @@ public final class Checks extends Instrumentation {
             check(CaptureDiagnostics.count(c,"individual")==1&&CaptureDiagnostics.count(c,"summaryReceived")==1&&CaptureDiagnostics.count(c,"mediaUri")==1,"New diagnostic counters");
             CaptureDiagnostics.enable(c,false);CaptureDiagnostics.reset(c);
 
+            android.net.Uri publicTree=android.net.Uri.parse("content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fmedia%2Fcom.whatsapp%2FWhatsApp%2FMedia");
+            android.net.Uri privateTree=android.net.Uri.parse("content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata%2Fcom.whatsapp");
+            android.net.Uri hiddenTree=android.net.Uri.parse(publicTree.toString()+"%2F.Statuses");
+            check("com.whatsapp".equals(AutoMedia.source(publicTree)),"Public media tree accepted");
+            check(AutoMedia.source(privateTree)==null&&AutoMedia.source(hiddenTree)==null,"Private and hidden trees refused");
+            check(AutoMedia.source(android.net.Uri.parse(publicTree.toString()+"%2FWhatsApp%20Images%2FSent"))==null,"Sent directory refused");
+            check(AutoMedia.supported("ejemplo.webp")&&AutoMedia.supported("nota.opus")&&AutoMedia.supported("documento.pdf"),"Media extensions accepted");
+            check(!AutoMedia.supported(".foto.jpg")&&!AutoMedia.supported("carpeta/foto.jpg")&&!AutoMedia.supported("archivo.apk"),"Hidden, path and executable refused");
+            check(AutoMedia.filenameMention("Archivo: informe.pdf","informe.pdf")&&!AutoMedia.filenameMention("Otro informe.pdf.zip","informe.pdf"),"Exact file name boundary");
+            JSONObject candidate=new JSONObject(record.toString()).put("pkg","com.whatsapp").put("body","Documento: informe.pdf");
+            check(id.equals(AutoMedia.uniqueCandidate(new JSONArray().put(candidate),"com.whatsapp","informe.pdf",now)),"Unique explicit filename candidate");
+            JSONObject another=new JSONObject(candidate.toString()).put("id",UUID.randomUUID().toString()).put("topic","Otro chat");
+            check(AutoMedia.uniqueCandidate(new JSONArray().put(candidate).put(another),"com.whatsapp","informe.pdf",now)==null,"Ambiguous cross-chat candidate refused");
+            check(AutoMedia.uniqueCandidate(new JSONArray().put(candidate),"com.whatsapp","informe.pdf",now+180000L)==null
+                &&AutoMedia.uniqueCandidate(new JSONArray().put(candidate),"com.whatsapp.w4b","informe.pdf",now)==null,"Stale and wrong source refused");
+            check(DeletionEvidence.reported(new JSONObject(candidate.toString()).put("body","Se eliminó este mensaje.")),"Explicit deletion wording");
+            check(!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("kind",History.REMOVE).put("body","Se eliminó este mensaje."))
+                &&!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("body","Mensaje eliminado de prueba")),"Ordinary removal or similar text is not deletion evidence");
+            check(!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("pkg","com.msgbackup.fixture").put("body","This message was deleted")),"Only authorized WhatsApp wording interpretation");
+            boolean cancelled=false;
+            try{media.importStream(new ByteArrayInputStream("cancelled-folder-test".getBytes(StandardCharsets.UTF_8)),"cancel.txt","text/plain",false,now,false,()->false);}
+            catch(IOException expected){cancelled=true;}
+            check(cancelled,"Cancelled file import cannot commit");
+            boolean changedSize=false;
+            try{media.importStream(new ByteArrayInputStream(new byte[]{1,2,3}),"size-check.txt","text/plain",false,now,false,()->true,4);}
+            catch(IOException expected){changedSize=true;}
+            check(changedSize,"Changed file size cannot commit");
+            android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(8,8,android.graphics.Bitmap.Config.ARGB_8888);
+            Bundle picture=new Bundle();
+            picture.putParcelable(android.app.Notification.EXTRA_PICTURE,sample);
+            check(CaptureService.previewBitmap(c,picture)!=null,"Published bitmap preview supported");
+            if(android.os.Build.VERSION.SDK_INT>=31){
+                picture.clear();picture.putParcelable(android.app.Notification.EXTRA_PICTURE_ICON,android.graphics.drawable.Icon.createWithBitmap(sample));
+                check(CaptureService.previewBitmap(c,picture)!=null,"Published picture icon preview supported");
+            }else check(true,"Picture icon not applicable before Android 12");
+            picture.clear();picture.putParcelable(android.app.Notification.EXTRA_LARGE_ICON,sample);
+            check(CaptureService.previewBitmap(c,picture)==null,"Generic contact or application icon is not a media preview");
+            sample.recycle();
+
+
+
             JSONArray records = new JSONArray().put(record);
 
             check(
@@ -311,6 +352,9 @@ public final class Checks extends Instrumentation {
 
             ChatLinks.add(c,id,hash,true);
             check(Boolean.TRUE.equals(ChatLinks.get(c,id).get(hash)),"Manual conversation attachment");
+            ChatLinks.addFolder(c,id,hash);
+            check(ChatLinks.folder(c,id,hash)&&ChatLinks.linkedHashes(c).contains(hash)&&Boolean.FALSE.equals(ChatLinks.get(c,id).get(hash)),"Automatic folder association provenance");
+
             JSONArray chat=History.chatRows(c,"com.msgbackup.fixture","Ensayo de copia local",100);
             boolean inChat=false;
             for(int j=0;j<chat.length();j++)if(id.equals(chat.getJSONObject(j).getString("id")))inChat=true;
