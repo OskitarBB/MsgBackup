@@ -64,6 +64,7 @@ final class AutoMedia {
         for(int i=0;i<rows.length();i++){
             JSONObject r=rows.optJSONObject(i);if(r==null||!pkg.equals(r.optString("pkg")))continue;
             if(!History.MESSAGE.equals(r.optString("kind"))&&!History.POST.equals(r.optString("kind"))&&!History.UPDATE.equals(r.optString("kind")))continue;
+            if(!ConversationNotice.visible(pkg,r.optString("topic"),r.optString("body"),r.optString("kind")))continue;
             long at=r.optLong("at");
             if(at<modified-120000L||at>modified+120000L||!(filenameMention(r.optString("body"),name)||MediaMatch.typedPdfName(r.optString("body"),name)))continue;
             String id=r.optString("id");if(id.isEmpty())continue;

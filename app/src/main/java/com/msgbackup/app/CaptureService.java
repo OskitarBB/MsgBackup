@@ -263,6 +263,8 @@ public final class CaptureService extends NotificationListenerService implements
             s.seen.clear(); s.seen.addAll(current);s.ids.keySet().retainAll(current);
             return;
         }
+        // Preserve technical observations without presenting them as a conversation.
+        if(!summary&&!ConversationNotice.visible(pkg,topic,body,History.POST))summary=true;
         String signature=digest(topic,body,String.valueOf(summary));
         if(signature.equals(s.previous)){
             CaptureDiagnostics.add(this,"duplicate");

@@ -325,10 +325,14 @@ public final class History extends SQLiteOpenHelper {
         String clause=visibleOnly?VISIBLE_CHAT_CLAUSE:"chat_key=? AND pkg=? AND at>=? AND kind<>?";
         String cut=Long.toString(cutoff(c));
         String[] args=visibleOnly?new String[]{key,pkg,cut,GROUP,REMOVE}:new String[]{key,pkg,cut,GROUP};
-        try(Cursor cursor=db.query(TABLE,visibleOnly?orderedColumns():COLUMNS,clause,args,null,null,"at DESC, rowid DESC",Integer.toString(limit))){
-            while(cursor.moveToNext()){
+        // Encrypted legacy rows are classified after reading. Overscan only a branded source topic.
+        if(visibleOnly&&ConversationNotice.noIdentity(pkg,topic))return result;
+        String scanLimit=visibleOnly&&ConversationNotice.brand(pkg,topic)?null:Integer.toString(limit);
+        try(Cursor cursor=db.query(TABLE,visibleOnly?orderedColumns():COLUMNS,clause,args,null,null,"at DESC, rowid DESC",scanLimit)){
+            while(result.length()<limit&&cursor.moveToNext()){
                 if(Thread.currentThread().isInterrupted())break;
                 JSONObject r=row(c,cursor,topic,memo);
+                if(visibleOnly&&!ConversationNotice.visible(pkg,topic,r.optString("body"),r.optString("kind")))continue;
                 if(visibleOnly)r.put("_order",cursor.getLong(COLUMNS.length));
                 result.put(r);
             }
@@ -344,15 +348,31 @@ public final class History extends SQLiteOpenHelper {
     static JSONArray chatList(Context c,int limit,ReadMemo.Session memo)throws JSONException{
         JSONArray result=new JSONArray();
         String cut=Long.toString(cutoff(c));
-        try(Cursor cursor=get(c).getReadableDatabase().rawQuery(CHAT_LIST_SQL,new String[]{cut,REMOVE,GROUP,cut,REMOVE,GROUP,Integer.toString(Math.max(1,Math.min(201,limit)))})){
+        int target=Math.max(1,Math.min(201,limit));
+        List<JSONObject> valid=new ArrayList<>();
+        boolean recoveredOlder=false;
+        // There are only a handful of source identities to exclude. Allow for them
+        // without changing the encrypted schema or decrypting every message.
+        try(Cursor cursor=get(c).getReadableDatabase().rawQuery(CHAT_LIST_SQL,new String[]{cut,REMOVE,GROUP,cut,REMOVE,GROUP,Integer.toString(target+12)})){
             while(cursor.moveToNext()){
                 if(Thread.currentThread().isInterrupted())break;
-                String id=cursor.getString(0);
-                result.put(new JSONObject().put("id",id).put("pkg",cursor.getString(2))
-                    .put("topic",reveal(c,cursor.getString(4),"history:"+id+":topic",memo))
-                    .put("body",reveal(c,cursor.getString(6),"history:"+id+":body",memo)).put("at",cursor.getLong(8)));
+                String id=cursor.getString(0),pkg=cursor.getString(2);
+                String topic=reveal(c,cursor.getString(4),"history:"+id+":topic",memo);
+                if(ConversationNotice.noIdentity(pkg,topic))continue;
+                String body=reveal(c,cursor.getString(6),"history:"+id+":body",memo);
+                if(!ConversationNotice.visible(pkg,topic,body,cursor.getString(7))){
+                    if(ConversationNotice.brand(pkg,topic)){
+                        JSONArray older=visibleChatRows(c,pkg,topic,1,memo);
+                        if(older.length()>0){valid.add(older.getJSONObject(0));recoveredOlder=true;}
+                    }
+                    continue;
+                }
+                valid.add(new JSONObject().put("id",id).put("pkg",pkg).put("topic",topic).put("body",body).put("at",cursor.getLong(8)));
+                if(!recoveredOlder&&valid.size()>=target)break;
             }
         }
+        valid.sort((a,b)->Long.compare(b.optLong("at"),a.optLong("at")));
+        for(int i=0;i<Math.min(target,valid.size());i++)result.put(valid.get(i));
         return result;
     }
     static int deleteChat(Context c,String pkg,String topic){

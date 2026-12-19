@@ -452,6 +452,42 @@ public final class Checks extends Instrumentation {
             boolean listed=false;JSONArray conversations=History.chatList(c);
             for(int j=0;j<conversations.length();j++)if("Ensayo de copia local".equals(conversations.getJSONObject(j).getString("topic")))listed=true;
             check(listed,"Conversation list");
+            check(!ConversationNotice.visible("com.whatsapp","com.whatsapp","",History.POST)
+                &&!ConversationNotice.visible("com.whatsapp.w4b"," ","",History.POST),"Source without conversation is hidden");
+            check(!ConversationNotice.visible("com.whatsapp","WhatsApp","Sending video to QA",History.POST)
+                &&!ConversationNotice.visible("com.whatsapp","WhatsApp","Enviando un archivo a QA",History.UPDATE),"Technical transfers in both languages");
+            check(!ConversationNotice.visible("com.whatsapp","WhatsApp","Checking for new messages",History.POST)
+                &&!ConversationNotice.visible("com.whatsapp","WhatsApp","",History.POST),"Technical service or blank notice");
+            check(ConversationNotice.visible("com.whatsapp","Contacto QA","Sending video to QA",History.POST)
+                &&ConversationNotice.visible("com.whatsapp","WhatsApp","Sending video to QA",History.MESSAGE),"Real conversation content is not filtered");
+            check(ConversationNotice.visible("com.whatsapp","WhatsApp","Hola equipo",History.POST)
+                &&ConversationNotice.visible("com.msgbackup.fixture","WhatsApp","Sending video to QA",History.POST),"Genuine branded conversation and other source retained");
+            String blankId=UUID.randomUUID().toString(), transferId=UUID.randomUUID().toString(), genuineId=UUID.randomUUID().toString();
+            try{
+                JSONObject blank=new JSONObject(record.toString()).put("id",blankId).put("pkg","com.whatsapp")
+                    .put("topic","com.whatsapp").put("sender","").put("body","");
+                JSONObject transfer=new JSONObject(blank.toString()).put("id",transferId)
+                    .put("topic","WhatsApp").put("body","Sending video to QA");
+                JSONObject genuine=new JSONObject(transfer.toString()).put("id",genuineId)
+                    .put("sender","Contacto QA").put("body","Hola equipo").put("kind",History.MESSAGE).put("at",now-1000);
+                check(History.restoreRows(c,new JSONArray().put(blank).put(transfer).put(genuine))==3,"Legacy notices restored unchanged");
+                JSONArray cleanList=History.chatList(c,200);
+                boolean badNotice=false, goodChat=false;
+                for(int j=0;j<cleanList.length();j++){
+                    String listedId=cleanList.getJSONObject(j).getString("id");
+                    badNotice|=blankId.equals(listedId)||transferId.equals(listedId);
+                    goodChat|=genuineId.equals(listedId);
+                }
+                check(!badNotice&&goodChat,"Legacy technical chats hidden; genuine prior chat recovered");
+                JSONArray cleanRows=History.visibleChatRows(c,"com.whatsapp","WhatsApp",20,null);
+                boolean badRow=false, goodRow=false;
+                for(int j=0;j<cleanRows.length();j++){
+                    String rowId=cleanRows.getJSONObject(j).getString("id");
+                    badRow|=transferId.equals(rowId);goodRow|=genuineId.equals(rowId);
+                }
+                check(!badRow&&goodRow&&History.visibleChatRows(c,"com.whatsapp","com.whatsapp",20,null).length()==0,"Conversation rows filtered");
+                check(History.contains(c,blankId)&&History.contains(c,transferId)&&History.contains(c,genuineId),"Filtering never deletes existing records");
+            }finally{History.delete(c,blankId);History.delete(c,transferId);History.delete(c,genuineId);}
             ChatLabels.set(c,id,"deleted",true);
             check(ChatLabels.has(c,id,"deleted"),"User-confirmed deletion");
             ChatLabels.set(c,id,"edited",true);
