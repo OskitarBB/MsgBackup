@@ -31,11 +31,22 @@ public final class MainActivity extends Activity {
         }
     };
 
+    @Override protected void attachBaseContext(Context base){
+        String selected=base.getSharedPreferences("interface",0).getString("appearance","system");
+        if("light".equals(selected)||"dark".equals(selected)){
+            Configuration cfg=new Configuration(base.getResources().getConfiguration());
+            cfg.uiMode=(cfg.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                | ("dark".equals(selected)?Configuration.UI_MODE_NIGHT_YES:Configuration.UI_MODE_NIGHT_NO);
+            super.attachBaseContext(base.createConfigurationContext(cfg));
+        }else super.attachBaseContext(base);
+    }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         applyScreenshotSetting();
         design = new Design(this);
         night=design.dark; paper=design.bg; ink=design.ink; muted=design.muted; card=design.surface; accent=design.accent;
+        getWindow().setStatusBarColor(paper);getWindow().setNavigationBarColor(card);
+        getWindow().getDecorView().setSystemUiVisibility(night?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         if (state != null) page = state.getString("page", "Inicio");
         media = new MediaScreen(this);
         backup = new BackupScreen(this);
@@ -62,7 +73,7 @@ public final class MainActivity extends Activity {
         if (locked()) { gate(); if (!verifying) verify(); }
         else {
             chats.resumeCache();
-            if(root==null || gated || page.equals("Privacidad") || page.equals("Fuentes"))display(page);
+            if(root==null || gated || page.equals("Privacidad") || page.equals("Fuentes") || page.equals("Multimedia") || page.equals("Almacenamiento"))display(page);
             else if(page.equals("Inicio"))chats.changed();
             deliverPending();
         }
@@ -73,7 +84,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         super.onStop();
         unlocked = false;
-        if (locked()) gate();
+        if (locked()) {if(media!=null)media.dismissViewer();gate();}
     }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putString("page",page); chats.save(out); }
     @Override protected void onDestroy(){ LocalEvents.remove(chatChanged);chats.close();media.close(); super.onDestroy(); }
@@ -107,14 +118,14 @@ public final class MainActivity extends Activity {
         if(req==AutoMedia.ACCESS){
             boolean ok=AutoMedia.configureExpanded(this);
             Toast.makeText(this,ok?"Acceso ampliado activado.":"No se concedió el permiso de almacenamiento.",Toast.LENGTH_LONG).show();
-            display("Privacidad");return;
+            display("Multimedia");return;
         }
         if(req==AutoMedia.PICK){
             if(pendingResult==RESULT_OK&&data!=null){
                 boolean ok=AutoMedia.configure(this,data.getData());
                 Toast.makeText(this,ok?"Carpeta autorizada. Se copiarán archivos nuevos.":"Elige la carpeta Media compartida de WhatsApp o una de sus carpetas admitidas.",Toast.LENGTH_LONG).show();
             }
-            display("Privacidad");return;
+            display("Multimedia");return;
         }
         if(!chats.result(req,pendingResult,data)&&!backup.onActivityResult(req,pendingResult,data)) media.onResult(req,pendingResult,data);
     }
@@ -181,6 +192,21 @@ public final class MainActivity extends Activity {
                 HistoryScreen.privacy(this,c);break;}
             case "Privacidad":{
                 LinearLayout c=scroll();
+                LinearLayout appearance=design.card(c);design.section(appearance,"Apariencia");
+                LinearLayout modes=design.row();
+                String[] modeKeys={"system","light","dark"},modeNames={"Sistema","Claro","Oscuro"};
+                String activeMode=getSharedPreferences("interface",0).getString("appearance","system");
+                for(int j=0;j<modeKeys.length;j++){
+                    final String key=modeKeys[j];
+                    Button option=design.button(modeNames[j],key.equals(activeMode),false,v->{
+                        if(!key.equals(activeMode)){getSharedPreferences("interface",0).edit().putString("appearance",key).apply();recreate();}
+                    });
+                    option.setSelected(key.equals(activeMode));option.setTextSize(12);
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(dp(2),0,dp(2),0);
+                    modes.addView(option,lp);
+                }appearance.addView(modes);
+                settingsRow(c,R.drawable.mb_folder,"Almacenamiento",new StoragePolicy(this).summary(),"Almacenamiento");
+                settingsRow(c,R.drawable.mb_image,"Multimedia automática",AutoMedia.status(this),"Multimedia");
                 settingsRow(c,R.drawable.mb_shield,"Captura y privacidad","Permisos, fuentes, exclusiones y retención","Fuentes");
                 if(Build.VERSION.SDK_INT>=28&&getSystemService(ActivityManager.class).isBackgroundRestricted())
                     design.note(c,"Android ha restringido la actividad en segundo plano.");
@@ -190,51 +216,7 @@ public final class MainActivity extends Activity {
                 }),8);
                 settingsRow(c,R.drawable.mb_folder,"Biblioteca de archivos","Tus copias guardadas","Archivos");
                 settingsRow(c,R.drawable.mb_backup,"Respaldos","Exportar y restaurar copias cifradas","Respaldos");
-                LinearLayout storage=design.card(c);design.section(storage,"Almacenamiento");
-                StoragePolicy policy=new StoragePolicy(this);
-                design.note(storage,policy.summary());
-                design.note(storage,"No se borran copias automáticamente. Los respaldos .mbk conservan su límite portátil de 512 MiB.");
-                design.add(storage,design.button("Configurar límites",false,false,v->policy.show(this,()->{AutoMedia.rescan(this);display("Privacidad");})),8);
-                LinearLayout features=design.card(c);design.section(features,"Preferencias de captura");
-                Switch a=new Switch(this);a.setText("Guardar adjuntos y vistas previas disponibles");pad(a,12);
-                a.setChecked(History.prefs(this).getBoolean("capture_media",false));features.addView(a);
-                design.note(features,"Solo archivos y vistas previas publicados por la fuente autorizada. No se accede a carpetas privadas.");
-                a.setOnCheckedChangeListener((b,on)->{History.prefs(this).edit().putBoolean("capture_media",on).apply();AutoMedia.invalidate(this,"capture_media");});
-                LinearLayout sync=design.card(c);design.section(sync,"Multimedia automática");
-                design.note(sync,AutoMedia.status(this));
-                design.note(sync,"Copia archivos nuevos normales de las fuentes WhatsApp seleccionadas. Sin coincidencia única por nombre quedan en la biblioteca. No se accede a carpetas privadas, estados ocultos ni enviados. Las exclusiones de chats pausan ambos motores de carpeta.");
-                if(Build.VERSION.SDK_INT>=30){
-                    design.add(sync,design.button(AutoMedia.expanded(this)?"Revisar acceso total":"Activar acceso total",true,false,v->new AlertDialog.Builder(this)
-                        .setTitle("Acceso ampliado al almacenamiento")
-                        .setMessage("Android concede lectura y escritura del almacenamiento compartido. MsgBackup utilizará este permiso únicamente para leer y copiar archivos multimedia normales de WhatsApp y WhatsApp Business seleccionados como fuentes. No modifica originales, ni revisa otros archivos del teléfono. Puedes revocar el permiso en Android.")
-                        .setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(dlg,which)->{
-                            if(AutoMedia.expandedPermission()){
-                                if(!AutoMedia.expanded(this))AutoMedia.configureExpanded(this);
-                                else try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,android.net.Uri.parse("package:"+getPackageName())));}catch(ActivityNotFoundException ignored){}
-                                display("Privacidad");
-                            }else try{
-                                startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                    android.net.Uri.parse("package:"+getPackageName())),AutoMedia.ACCESS);
-                            }catch(ActivityNotFoundException e){Toast.makeText(this,"Ajuste de acceso total no disponible",Toast.LENGTH_LONG).show();}
-                        }).show()),8);
-                    if(AutoMedia.expanded(this))design.add(sync,design.button("Desactivar acceso total en MsgBackup",false,false,v->{
-                        AutoMedia.leaveExpanded(this);
-                        Toast.makeText(this,"Modo ampliado desactivado. Puedes revocar el permiso en ajustes de Android.",Toast.LENGTH_LONG).show();
-                        display("Privacidad");
-                    }),8);
-                }
-                design.add(sync,design.button("Autorizar carpeta",true,false,v->new AlertDialog.Builder(this)
-                    .setTitle("Guardar multimedia automáticamente")
-                    .setMessage("Se creará una copia cifrada de los archivos nuevos de la carpeta compartida que elijas, incluso si no sabemos a qué chat pertenecen. No se modifican los originales. Puedes retirar el acceso cuando quieras.")
-                    .setNegativeButton("Cancelar",null).setPositiveButton("Elegir carpeta",(dlg,which)->{
-                        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),AutoMedia.PICK);}
-                        catch(ActivityNotFoundException e){Toast.makeText(this,"Selector no disponible",Toast.LENGTH_SHORT).show();}
-                    }).show()),8);
-                if(AutoMedia.configured(this)){
-                    design.add(sync,design.button("Buscar nuevos archivos",false,false,v->{AutoMedia.rescan(this);Toast.makeText(this,"Revisión programada; consulta la biblioteca en unos segundos.",Toast.LENGTH_LONG).show();}),8);
-                    design.add(sync,design.button("Desactivar captura de carpetas",false,false,v->{AutoMedia.disable(this);display("Privacidad");}),8);
-                }
+                LinearLayout features=design.card(c);design.section(features,"Privacidad del dispositivo");
                 Switch ss=new Switch(this);ss.setText("Permitir capturas de pantalla");pad(ss,12);
                 ss.setChecked(getSharedPreferences("interface",0).getBoolean("screenshots",false));features.addView(ss);
                 ss.setOnCheckedChangeListener((b,on)->{
@@ -252,30 +234,89 @@ public final class MainActivity extends Activity {
                     getSharedPreferences("interface",0).edit().putBoolean("lock",checked).apply();
                     if(checked){unlocked=false;gate();verify();}
                 });break;}
+            case "Almacenamiento":{
+                LinearLayout c=scroll();design.add(c,design.button("Volver a Ajustes",false,false,v->display("Privacidad")),8);
+                LinearLayout storage=design.card(c);design.section(storage,"Almacenamiento");
+                StoragePolicy policy=new StoragePolicy(this);
+                long total=getFilesDir().getTotalSpace(),free=getFilesDir().getUsableSpace();
+                if(total>0){
+                    design.note(storage,"Espacio libre del dispositivo: "+android.text.format.Formatter.formatFileSize(this,free));
+                    ProgressBar capacity=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+                    capacity.setMax(1000);capacity.setProgress((int)(1000d*(total-Math.min(total,free))/total));
+                    capacity.setContentDescription("Uso del almacenamiento del dispositivo");
+                    design.add(storage,capacity,6);
+                }
+                design.note(storage,policy.summary());
+                design.note(storage,"No se borran copias automáticamente. Los respaldos .mbk conservan su límite portátil de 512 MiB.");
+                design.add(storage,design.button("Configurar límites",false,false,v->policy.show(this,()->{AutoMedia.rescan(this);display("Almacenamiento");})),8);
+                break;}
+            case "Multimedia":{
+                LinearLayout c=scroll();design.add(c,design.button("Volver a Ajustes",false,false,v->display("Privacidad")),8);
+                LinearLayout features=design.card(c);design.section(features,"Preferencias de captura");
+                Switch a=new Switch(this);a.setText("Guardar adjuntos y vistas previas disponibles");pad(a,12);
+                a.setChecked(History.prefs(this).getBoolean("capture_media",false));features.addView(a);
+                design.note(features,"Solo archivos y vistas previas publicados por la fuente autorizada. No se accede a carpetas privadas.");
+                a.setOnCheckedChangeListener((b,on)->{History.prefs(this).edit().putBoolean("capture_media",on).apply();AutoMedia.invalidate(this,"capture_media");});
+                LinearLayout sync=design.card(c);design.section(sync,"Multimedia automática");
+                design.note(sync,AutoMedia.status(this));
+                design.note(sync,"Copia archivos nuevos normales de las fuentes WhatsApp seleccionadas. Sin coincidencia única por nombre quedan en la biblioteca. No se accede a carpetas privadas, estados ocultos ni enviados. Las exclusiones de chats pausan ambos motores de carpeta.");
+                if(Build.VERSION.SDK_INT>=30){
+                    design.add(sync,design.button(AutoMedia.expanded(this)?"Revisar acceso total":"Activar acceso total",true,false,v->new AlertDialog.Builder(this)
+                        .setTitle("Acceso ampliado al almacenamiento")
+                        .setMessage("Android concede lectura y escritura del almacenamiento compartido. MsgBackup utilizará este permiso únicamente para leer y copiar archivos multimedia normales de WhatsApp y WhatsApp Business seleccionados como fuentes. No modifica originales, ni revisa otros archivos del teléfono. Puedes revocar el permiso en Android.")
+                        .setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(dlg,which)->{
+                            if(AutoMedia.expandedPermission()){
+                                if(!AutoMedia.expanded(this))AutoMedia.configureExpanded(this);
+                                else try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,android.net.Uri.parse("package:"+getPackageName())));}catch(ActivityNotFoundException ignored){}
+                                display("Multimedia");
+                            }else try{
+                                startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    android.net.Uri.parse("package:"+getPackageName())),AutoMedia.ACCESS);
+                            }catch(ActivityNotFoundException e){Toast.makeText(this,"Ajuste de acceso total no disponible",Toast.LENGTH_LONG).show();}
+                        }).show()),8);
+                    if(AutoMedia.expanded(this))design.add(sync,design.button("Desactivar acceso total en MsgBackup",false,false,v->{
+                        AutoMedia.leaveExpanded(this);
+                        Toast.makeText(this,"Modo ampliado desactivado. Puedes revocar el permiso en ajustes de Android.",Toast.LENGTH_LONG).show();
+                        display("Multimedia");
+                    }),8);
+                }
+                design.add(sync,design.button("Autorizar carpeta",true,false,v->new AlertDialog.Builder(this)
+                    .setTitle("Guardar multimedia automáticamente")
+                    .setMessage("Se creará una copia cifrada de los archivos nuevos de la carpeta compartida que elijas, incluso si no sabemos a qué chat pertenecen. No se modifican los originales. Puedes retirar el acceso cuando quieras.")
+                    .setNegativeButton("Cancelar",null).setPositiveButton("Elegir carpeta",(dlg,which)->{
+                        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),AutoMedia.PICK);}
+                        catch(ActivityNotFoundException e){Toast.makeText(this,"Selector no disponible",Toast.LENGTH_SHORT).show();}
+                    }).show()),8);
+                if(AutoMedia.configured(this)){
+                    design.add(sync,design.button("Buscar nuevos archivos",false,false,v->{AutoMedia.rescan(this);Toast.makeText(this,"Revisión programada; consulta la biblioteca en unos segundos.",Toast.LENGTH_LONG).show();}),8);
+                    design.add(sync,design.button("Desactivar captura de carpetas",false,false,v->{AutoMedia.disable(this);display("Multimedia");}),8);
+                }
+                break;}
             default:body.addView(chats.view(),-1,-1);
         }
         LinearLayout nav = new LinearLayout(this);
         nav.setBackgroundColor(card);
-        nav.setPadding(dp(4), dp(5), dp(4), dp(5));
+        nav.setPadding(dp(4), dp(3), dp(4), dp(3));
 
         if(!page.equals("Inicio")||!chats.isDetail())root.addView(nav);
 
         String[] labels = {
-            "Inicio", "Estados", "Privacidad"
+            "Inicio", "Archivos", "Estados", "Privacidad"
         };
 
         int[] icons = {
-            R.drawable.mb_chat, R.drawable.mb_image, R.drawable.mb_shield
+            R.drawable.mb_chat, R.drawable.mb_folder, R.drawable.mb_image, R.drawable.mb_shield
         };
         for (int i = 0; i < labels.length; i++) {
 
             final String destination = labels[i];
-            boolean selected = page.equals(destination)||(destination.equals("Privacidad")&&(page.equals("Fuentes")||page.equals("Archivos")||page.equals("Respaldos")));
+            boolean selected = page.equals(destination)||(destination.equals("Privacidad")&&(page.equals("Fuentes")||page.equals("Almacenamiento")||page.equals("Multimedia")||page.equals("Respaldos")));
 
             LinearLayout tab = column();
             tab.setGravity(Gravity.CENTER);
             tab.setPadding(0, dp(5), 0, dp(5));
-            tab.setMinimumHeight(dp(60));
+            tab.setMinimumHeight(dp(56));
             tab.setContentDescription(destination);
             tab.setFocusable(true);
             tab.setSelected(selected);
@@ -308,7 +349,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void settingsRow(LinearLayout parent,int icon,String title,String description,String dest){
-        LinearLayout row=design.row();pad(row,12);row.setBackground(design.ripple(card,16));
+        LinearLayout row=design.row();pad(row,12);row.setBackground(design.ripple(card,14));
         row.addView(design.badge(icon,accent,design.soft),dp(42),dp(42));
         LinearLayout texts=design.col();texts.setPadding(dp(12),0,dp(8),0);
         texts.addView(label(title,17,ink,true));texts.addView(label(description,13,muted,false));
@@ -317,7 +358,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed(){
         if(!locked()&&page.equals("Inicio")&&chats.isDetail())chats.home();
-        else if(!locked()&&(page.equals("Fuentes")||page.equals("Archivos")||page.equals("Respaldos")))display("Privacidad");
+        else if(!locked()&&(page.equals("Fuentes")||page.equals("Almacenamiento")||page.equals("Multimedia")||page.equals("Respaldos")))display("Privacidad");
         else if(!locked()&&!page.equals("Inicio"))display("Inicio");
         else super.onBackPressed();
     }

@@ -229,6 +229,18 @@ public final class Checks extends Instrumentation {
             check(AutoMedia.uniqueCandidate(new JSONArray().put(candidate).put(another),"com.whatsapp","informe.pdf",now)==null,"Ambiguous cross-chat candidate refused");
             check(AutoMedia.uniqueCandidate(new JSONArray().put(candidate),"com.whatsapp","informe.pdf",now+180000L)==null
                 &&AutoMedia.uniqueCandidate(new JSONArray().put(candidate),"com.whatsapp.w4b","informe.pdf",now)==null,"Stale and wrong source refused");
+            check(MediaMatch.type("🎙️ Envió un mensaje de voz. (0:04)").equals("audio/"),"Voice notice classified");
+            check(MediaMatch.type("🎥 Envió un video. (0:11)").equals("video/"),"Video notice classified");
+            check(MediaMatch.type("📄 Envió un PDF.: VERANO_2027 (4 páginas)").equals("document"),"PDF notice classified");
+            check(MediaMatch.type("Me gusta ese video").isEmpty(),"Ordinary text is not media notice");
+            check(MediaMatch.typedPdfName("📄 Envió un PDF.: VERANO_2027 (4 páginas)","VERANO_2027.pdf"),"Typed PDF stem exact");
+            check(!MediaMatch.typedPdfName("Envió un PDF.: VERANO_2027 (4 páginas)","VERANO_20270.pdf"),"Similar stem refused");
+            check(!MediaMatch.typedPdfName("Envió un PDF.: VERANO_2027 (4 páginas)","VERANO_2027.mp4"),"Wrong extension refused");
+            JSONObject typed=new JSONObject(candidate.toString()).put("body","📄 Envió un PDF.: VERANO_2027 (4 páginas)");
+            check(id.equals(AutoMedia.uniqueCandidate(new JSONArray().put(typed),"com.whatsapp","VERANO_2027.pdf",now)),"Unique typed PDF notice linked");
+            check(AutoMedia.uniqueCandidate(new JSONArray().put(typed).put(new JSONObject(another.toString()).put("body","Envió un PDF.: VERANO_2027 (4 páginas)")),"com.whatsapp","VERANO_2027.pdf",now)==null,"Ambiguous typed PDF refused");
+            check(MediaMatch.matchesType("audio/","audio/ogg")&&!MediaMatch.matchesType("audio/","video/mp4"),"Suggestion MIME filter");
+            check(ConversationScreen.mediaWidth("image/webp")==96&&ConversationScreen.mediaHeight("image/webp")==96&&ConversationScreen.mediaHeight("video/mp4")<=140,"Compact thumbnail limits");
             check(DeletionEvidence.reported(new JSONObject(candidate.toString()).put("body","Se eliminó este mensaje.")),"Explicit deletion wording");
             check(!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("kind",History.REMOVE).put("body","Se eliminó este mensaje."))
                 &&!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("body","Mensaje eliminado de prueba")),"Ordinary removal or similar text is not deletion evidence");

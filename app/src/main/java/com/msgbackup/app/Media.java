@@ -76,6 +76,13 @@ public final class Media {
         Collections.sort(items,Comparator.comparingLong((Item i)->i.date).reversed().thenComparing(i->i.name).thenComparing(i->i.hash));
         return items;
     }
+    List<Item> nearby(long from,long until){
+        List<Item> items=new ArrayList<>();
+        try(Cursor c=db().query(TABLE,COLS,"status=0 AND date>=? AND date<=?",new String[]{Long.toString(from),Long.toString(until)},null,null,"date DESC,sha256","100")){
+            while(c.moveToNext())items.add(new Item(ctx,c));
+        }
+        return items;
+    }
     public Item get(String hash) {
         try(Cursor c=db().query(TABLE,COLS,"sha256=?",new String[]{hash},null,null,null)) {
             return c.moveToFirst()? new Item(ctx,c):null;

@@ -26,6 +26,7 @@ public final class MediaScreen {
         protected int sizeOf(String k,Bitmap b){return Math.max(1,b.getByteCount()/1024);}
     };
     private boolean statuses;private volatile boolean closed;
+    private Dialog openViewer;
     private String search="",filter="Todos";
     private TextView empty;
     private GridView list;
@@ -98,13 +99,13 @@ public final class MediaScreen {
         public long getItemId(int p){return p;}
         public View getView(int p,View reuse,ViewGroup parent){
             Media.Item i=items.get(p);Design d=new Design(activity);
-            LinearLayout row=grid?d.col():d.row();d.pad(row,12);
-            row.setBackground(d.ripple(d.surface,16));row.setMinimumHeight(dp(grid?140:76));
+            LinearLayout row=grid?d.col():d.row();d.pad(row,10);
+            row.setBackground(d.ripple(d.surface,16));row.setMinimumHeight(dp(grid?122:64));
             int res=i.mime.startsWith("image/")?R.drawable.mb_image:i.mime.startsWith("video/")?R.drawable.mb_video:
                 i.mime.startsWith("audio/")?R.drawable.mb_audio:R.drawable.mb_file;
             ImageView icon=d.badge(res,d.accent,d.soft);
-            if(grid){row.addView(icon,-1,dp(88));}
-            else row.addView(icon,dp(52),dp(52));
+            if(grid){row.addView(icon,-1,dp(76));}
+            else row.addView(icon,dp(44),dp(44));
             if(i.mime.startsWith("image/")||i.mime.startsWith("video/")){
                 icon.setPadding(0,0,0,0);icon.setScaleType(ImageView.ScaleType.CENTER_CROP);icon.setClipToOutline(true);
                 Bitmap cached=thumbs.get(i.hash);
@@ -198,13 +199,61 @@ public final class MediaScreen {
     private interface Action{void run()throws Exception;}
     private void change(Action action){io.execute(()->{try{action.run();activity.runOnUiThread(this::refresh);}
         catch(Exception e){activity.runOnUiThread(()->toast("No se pudo modificar la copia."));}});}
+    void dismissViewer(){if(openViewer!=null){openViewer.dismiss();openViewer=null;}}
     void open(Media.Item i){
+        dismissViewer();
         if(i.mime.startsWith("image/")){
-            ImageView picture=new ImageView(activity);picture.setContentDescription(i.name);picture.setAdjustViewBounds(true);
-            AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(i.name).setView(picture)
-                .setNegativeButton("Cerrar",null).setNeutralButton("Abrir con…",(d,n)->external(i,false)).show();
+            Design d=new Design(activity);
+            Dialog dialog=new Dialog(activity,android.R.style.Theme_Material_NoActionBar);
+            LinearLayout viewer=d.col();viewer.setBackgroundColor(0xff10131b);
+            LinearLayout controls=d.row();d.pad(controls,8);
+            Button close=d.button("Cerrar",false,false,v->dialog.dismiss());controls.addView(close,-2,-2);
+            TextView title=d.text(i.name,14,0xfff1f3fc,true);title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);
+            controls.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+            Button share=d.button("Compartir",false,false,v->external(i,true));controls.addView(share,-2,-2);
+            viewer.addView(controls);
+            FrameLayout canvas=new FrameLayout(activity);canvas.setClipChildren(true);viewer.addView(canvas,new LinearLayout.LayoutParams(-1,0,1));
+            ImageView picture=new ImageView(activity);picture.setContentDescription(i.name);picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            canvas.addView(picture,new FrameLayout.LayoutParams(-1,-1));
+            final float[] scale={1f},last={0,0};
+            ScaleGestureDetector zoom=new ScaleGestureDetector(activity,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+                @Override public boolean onScale(ScaleGestureDetector detector){
+                    scale[0]=Math.max(1f,Math.min(4f,scale[0]*detector.getScaleFactor()));
+                    picture.setScaleX(scale[0]);picture.setScaleY(scale[0]);
+                    if(scale[0]==1f){picture.setTranslationX(0);picture.setTranslationY(0);}
+                    return true;
+                }
+            });
+            GestureDetector taps=new GestureDetector(activity,new GestureDetector.SimpleOnGestureListener(){
+                @Override public boolean onDown(MotionEvent event){return true;}
+                @Override public boolean onDoubleTap(MotionEvent event){
+                    scale[0]=scale[0]>1f?1f:2.5f;picture.setScaleX(scale[0]);picture.setScaleY(scale[0]);
+                    picture.setTranslationX(0);picture.setTranslationY(0);return true;
+                }
+            });
+            canvas.setOnTouchListener((view,event)->{
+                zoom.onTouchEvent(event);taps.onTouchEvent(event);
+                if(event.getActionMasked()==MotionEvent.ACTION_DOWN||event.getActionMasked()==MotionEvent.ACTION_POINTER_UP){
+                    int index=event.getActionMasked()==MotionEvent.ACTION_POINTER_UP&&event.getActionIndex()==0&&event.getPointerCount()>1?1:0;
+                    last[0]=event.getX(index);last[1]=event.getY(index);
+                }else if(event.getActionMasked()==MotionEvent.ACTION_MOVE){
+                    if(!zoom.isInProgress()&&event.getPointerCount()==1&&scale[0]>1f){
+                        float maxX=picture.getWidth()*(scale[0]-1)/2,maxY=picture.getHeight()*(scale[0]-1)/2;
+                        picture.setTranslationX(Math.max(-maxX,Math.min(maxX,picture.getTranslationX()+event.getX()-last[0])));
+                        picture.setTranslationY(Math.max(-maxY,Math.min(maxY,picture.getTranslationY()+event.getY()-last[1])));
+                    }
+                    last[0]=event.getX();last[1]=event.getY();
+                }else if(event.getActionMasked()==MotionEvent.ACTION_UP)view.performClick();
+                return true;
+            });
+            dialog.setContentView(viewer);
+            dialog.setOnDismissListener(x->{if(picture.getDrawable() instanceof android.graphics.drawable.Animatable)((android.graphics.drawable.Animatable)picture.getDrawable()).stop();picture.setImageDrawable(null);});
+            if(!activity.getSharedPreferences("interface",0).getBoolean("screenshots",false)&&dialog.getWindow()!=null)
+                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            openViewer=dialog;dialog.show();
+            if(dialog.getWindow()!=null)dialog.getWindow().setLayout(-1,-1);
             images.execute(()->{
-                if(android.os.Build.VERSION.SDK_INT>=28&&(i.mime.equals("image/gif")||i.mime.equals("image/webp"))){
+                if(android.os.Build.VERSION.SDK_INT>=28&&i.size<=64*StoragePolicy.MIB&&(i.mime.equals("image/gif")||i.mime.equals("image/webp"))){
                     try{
                         android.graphics.drawable.Drawable anim=ImageDecoder.decodeDrawable(
                             ImageDecoder.createSource(activity.getContentResolver(),MediaProvider.uri(activity,i.hash)),
@@ -218,18 +267,41 @@ public final class MediaScreen {
             });});return;
         }
         if(i.mime.startsWith("video/")||i.mime.startsWith("audio/")){
-            LinearLayout box=column();VideoView video=new VideoView(activity);box.addView(video,-1,dp(i.mime.startsWith("video/")?240:54));
-            Button toggle=new Button(activity);toggle.setText(R.string.media_pause);box.addView(toggle);
-            AlertDialog dlg=new AlertDialog.Builder(activity).setTitle(i.name).setView(box)
-                .setNegativeButton("Cerrar",null).setNeutralButton("Abrir con…",(d,n)->external(i,false)).create();
-            dlg.setOnDismissListener(d->video.stopPlayback()); dlg.show();
-            video.setOnErrorListener((mp,w,x)->{toast("Formato no compatible con el reproductor del dispositivo.");toggle.setEnabled(false);return true;});
-            video.setOnCompletionListener(mp->toggle.setText(R.string.media_play));
-            toggle.setOnClickListener(v->{if(video.isPlaying()){video.pause();toggle.setText(R.string.media_play);}else{video.start();toggle.setText(R.string.media_pause);}});
-            video.setVideoURI(MediaProvider.uri(activity,i.hash));video.start();return;
+            Design d=new Design(activity);
+            LinearLayout box=column();d.pad(box,14);VideoView video=new VideoView(activity);
+            boolean visual=i.mime.startsWith("video/");
+            box.addView(video,-1,dp(visual?260:2));
+            if(!visual){LinearLayout info=d.row();info.addView(d.badge(R.drawable.mb_audio,d.accent,d.soft),dp(42),dp(42));TextView name=d.text(i.name,14,d.ink,true);name.setPadding(dp(8),0,0,0);info.addView(name,new LinearLayout.LayoutParams(0,-2,1));box.addView(info);}
+            SeekBar seek=new SeekBar(activity);seek.setEnabled(false);box.addView(seek,-1,-2);
+            TextView elapsed=d.text("Preparando…",12,d.muted,false);box.addView(elapsed);
+            Button toggle=d.button("Reproducir",true,false,v->{});toggle.setEnabled(false);box.addView(toggle);
+            AlertDialog dlg=new AlertDialog.Builder(activity).setTitle(visual?"Video":"Audio").setView(box)
+                .setNegativeButton("Cerrar",null).setNeutralButton("Abrir con…",(dialog,n)->external(i,false)).create();
+            android.os.Handler timer=new android.os.Handler(android.os.Looper.getMainLooper());
+            Runnable tick=new Runnable(){public void run(){
+                if(!dlg.isShowing())return;
+                int position=video.getCurrentPosition(),duration=video.getDuration();
+                if(duration>0){seek.setProgress(position);elapsed.setText(clock(position)+" / "+clock(duration));}
+                timer.postDelayed(this,500);
+            }};
+            dlg.setOnDismissListener(dialog->{timer.removeCallbacks(tick);video.stopPlayback();});
+            if(!activity.getSharedPreferences("interface",0).getBoolean("screenshots",false)&&dlg.getWindow()!=null)
+                dlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            openViewer=dlg;dlg.show();
+            video.setOnPreparedListener(mp->{int duration=video.getDuration();seek.setMax(Math.max(1,duration));seek.setEnabled(duration>0);toggle.setEnabled(true);video.start();toggle.setText("Pausar");timer.post(tick);});
+            video.setOnErrorListener((mp,w,x)->{timer.removeCallbacks(tick);elapsed.setText("Formato no compatible con el reproductor. Usa Abrir con…");toggle.setEnabled(false);seek.setEnabled(false);return true;});
+            video.setOnCompletionListener(mp->toggle.setText("Reproducir"));
+            toggle.setOnClickListener(v->{if(video.isPlaying()){video.pause();toggle.setText("Reproducir");}else{video.start();toggle.setText("Pausar");}});
+            seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar bar,int progress,boolean fromUser){if(fromUser)video.seekTo(progress);}
+                public void onStartTrackingTouch(SeekBar bar){}
+                public void onStopTrackingTouch(SeekBar bar){}
+            });
+            video.setVideoURI(MediaProvider.uri(activity,i.hash));return;
         }
         external(i,false);
     }
+    private static String clock(int millis){int secs=Math.max(0,millis/1000);return String.format(Locale.ROOT,"%d:%02d",secs/60,secs%60);}
     private void external(Media.Item i,boolean share){
         Uri uri=MediaProvider.uri(activity,i.hash);
         Intent intent=share?new Intent(Intent.ACTION_SEND).setType(i.mime).putExtra(Intent.EXTRA_STREAM,uri):
@@ -238,5 +310,5 @@ public final class MediaScreen {
         try{ activity.startActivity(Intent.createChooser(intent,share?"Compartir copia con":"Abrir copia con")); }
         catch(ActivityNotFoundException|SecurityException e){toast("No hay una aplicación disponible para esta acción.");}
     }
-    public void close(){closed=true;io.shutdown();images.shutdownNow();thumbs.evictAll();}
+    public void close(){dismissViewer();closed=true;io.shutdown();images.shutdownNow();thumbs.evictAll();}
 }
