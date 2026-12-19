@@ -250,6 +250,13 @@ public final class Checks extends Instrumentation {
             check(Design.avatarIndex("Mamá")>=0&&Design.avatarIndex("Mamá")<4&&Design.avatarIndex("Mamá")==Design.avatarIndex("Mamá"),"Stable avatar palette");
             check(ConversationScreen.plainMediaNotice("📸 Envió una foto.")&&ConversationScreen.plainMediaNotice("🎙️ Envió un mensaje de voz. (0:04)"),"Generic media notice can be represented by local attachment");
             check(!ConversationScreen.plainMediaNotice("Envió una foto. Este es mi texto")&&!ConversationScreen.plainMediaNotice("Envió un PDF.: VERANO_2027 (4 páginas)"),"Caption and document name are preserved");
+            Calendar dateNow=Calendar.getInstance();dateNow.clear();dateNow.set(2026,Calendar.DECEMBER,18,12,0,0);
+            Calendar dateEarlier=(Calendar)dateNow.clone();dateEarlier.add(Calendar.DAY_OF_YEAR,-1);
+            check(ConversationScreen.compactDate(dateEarlier.getTimeInMillis(),dateNow.getTimeInMillis()).equals("Ayer"),"Yesterday label");
+            dateEarlier.add(Calendar.DAY_OF_YEAR,-1);
+            boolean shortCurrent=ConversationScreen.compactDate(dateEarlier.getTimeInMillis(),dateNow.getTimeInMillis()).equals("16/12");
+            dateEarlier.set(2025,Calendar.DECEMBER,16,12,0,0);
+            check(shortCurrent&&ConversationScreen.compactDate(dateEarlier.getTimeInMillis(),dateNow.getTimeInMillis()).equals("16/12/25"),"Compact dates retain different year");
             check(DeletionEvidence.reported(new JSONObject(candidate.toString()).put("body","Se eliminó este mensaje.")),"Explicit deletion wording");
             check(!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("kind",History.REMOVE).put("body","Se eliminó este mensaje."))
                 &&!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("body","Mensaje eliminado de prueba")),"Ordinary removal or similar text is not deletion evidence");

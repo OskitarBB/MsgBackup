@@ -189,7 +189,16 @@ public final class MainActivity extends Activity {
         bar.addView(target,dp(48),dp(48));if(page.equals("Inicio")&&!chats.isDetail())root.addView(bar);
         if(!page.equals("Inicio")){
             TextView heading=design.text(page.equals("Privacidad")?"Ajustes":page.equals("Fuentes")?"Captura y privacidad":page,30,ink,true);
-            heading.setPadding(dp(20),dp(18),dp(20),dp(12));root.addView(heading);
+            boolean subpage=page.equals("Fuentes")||page.equals("Multimedia")||page.equals("Almacenamiento")||page.equals("Respaldos");
+            if(subpage){
+                LinearLayout titleBar=design.row();titleBar.setPadding(dp(12),dp(10),dp(16),dp(10));
+                FrameLayout back=new FrameLayout(this);back.setBackground(design.ripple(paper,24));
+                ImageView arrow=design.icon(R.drawable.mb_chevron,accent);arrow.setRotation(180);
+                back.addView(arrow,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
+                back.setContentDescription("Volver a Ajustes");back.setFocusable(true);back.setOnClickListener(v->display("Privacidad"));
+                titleBar.addView(back,dp(48),dp(48));heading.setTextSize(26);
+                titleBar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));root.addView(titleBar);
+            }else{heading.setPadding(dp(20),dp(18),dp(20),dp(12));root.addView(heading);}
         }
         body=column();root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
         switch(page){
@@ -197,7 +206,7 @@ public final class MainActivity extends Activity {
             case "Archivos":case "Estados":body.addView(media.show(page.equals("Estados")),-1,-1);break;
             case "Respaldos":body.addView(backup.view(),-1,-1);break;
             case "Fuentes":{
-                LinearLayout c=scroll();design.add(c,design.button("Volver a Ajustes",false,false,v->display("Privacidad")),10);
+                LinearLayout c=scroll();
                 HistoryScreen.privacy(this,c);break;}
             case "Privacidad":{
                 LinearLayout c=scroll();
@@ -255,23 +264,18 @@ public final class MainActivity extends Activity {
                     if(checked){unlocked=false;gate();verify();}
                 });break;}
             case "Almacenamiento":{
-                LinearLayout c=scroll();design.add(c,design.button("Volver a Ajustes",false,false,v->display("Privacidad")),8);
-                LinearLayout storage=design.card(c);design.section(storage,"Almacenamiento");
+                LinearLayout c=scroll();
+                LinearLayout storage=design.card(c);design.section(storage,"Espacio del dispositivo");
                 StoragePolicy policy=new StoragePolicy(this);
-                long total=getFilesDir().getTotalSpace(),free=getFilesDir().getUsableSpace();
-                if(total>0){
-                    design.note(storage,"Espacio libre del dispositivo: "+android.text.format.Formatter.formatFileSize(this,free));
-                    ProgressBar capacity=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-                    capacity.setMax(1000);capacity.setProgress((int)(1000d*(total-Math.min(total,free))/total));
-                    capacity.setContentDescription("Uso del almacenamiento del dispositivo");
-                    design.add(storage,capacity,6);
-                }
-                design.note(storage,policy.summary());
-                design.note(storage,"No se borran copias automáticamente. Los respaldos .mbk conservan su límite portátil de 512 MiB.");
-                design.add(storage,design.button("Configurar límites",false,false,v->policy.show(this,()->{AutoMedia.rescan(this);display("Almacenamiento");})),8);
+                design.note(storage,deviceStorageLabel());storageMeter(storage);
+                if(getFilesDir().getTotalSpace()>0)design.note(storage,"Espacio utilizable: "+android.text.format.Formatter.formatFileSize(this,getFilesDir().getUsableSpace()));
+                LinearLayout limits=design.card(c);design.section(limits,"Límites de las copias");
+                design.note(limits,policy.summary());
+                design.note(limits,"No se borran copias automáticamente. Los respaldos .mbk conservan su límite portátil de 512 MiB.");
+                design.add(limits,design.button("Configurar límites",false,false,v->policy.show(this,()->{AutoMedia.rescan(this);display("Almacenamiento");})),8);
                 break;}
             case "Multimedia":{
-                LinearLayout c=scroll();design.add(c,design.button("Volver a Ajustes",false,false,v->display("Privacidad")),8);
+                LinearLayout c=scroll();
                 LinearLayout features=design.card(c);design.section(features,"Preferencias de captura");
                 Switch a=new Switch(this);a.setText("Guardar adjuntos y vistas previas disponibles");pad(a,12);
                 a.setChecked(History.prefs(this).getBoolean("capture_media",false));features.addView(a);
@@ -390,12 +394,17 @@ public final class MainActivity extends Activity {
     private void storageMeter(LinearLayout panel){
         long total=getFilesDir().getTotalSpace(),free=getFilesDir().getFreeSpace();if(total<=0)return;
         int used=(int)Math.max(0,Math.min(100,Math.round(100d*(total-Math.min(total,free))/total)));
-        LinearLayout row=design.row();ProgressBar meter=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        meter.setMax(100);meter.setProgress(used);
-        meter.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));
-        meter.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(design.line));
-        meter.setContentDescription("Espacio del dispositivo usado");
-        row.addView(meter,new LinearLayout.LayoutParams(0,dp(12),1));
+        LinearLayout row=design.row();
+        View meter=new View(this){
+            private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas canvas){
+                super.onDraw(canvas);float w=getWidth(),h=getHeight(),r=h/2f;
+                paint.setColor(design.line);canvas.drawRoundRect(0,0,w,h,r,r,paint);
+                if(used>0){float end=w*used/100f;paint.setColor(accent);canvas.drawRoundRect(0,0,end,h,Math.min(r,end/2f),r,paint);}
+            }
+        };
+        meter.setContentDescription("Espacio del dispositivo usado: "+used+" por ciento");meter.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        row.addView(meter,new LinearLayout.LayoutParams(0,dp(10),1));
         TextView percent=design.text(used+" %",12,ink,true);percent.setPadding(dp(10),0,0,0);row.addView(percent);design.add(panel,row,2);
     }
     @Override public void onBackPressed(){

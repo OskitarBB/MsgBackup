@@ -96,8 +96,18 @@ final class ConversationScreen {
     private String source(String p){if(p.equals("com.whatsapp"))return "WhatsApp";if(p.equals("com.whatsapp.w4b"))return "WhatsApp Business";if(p.equals("com.msgbackup.fixture"))return "Laboratorio";
         try{return host.getPackageManager().getApplicationLabel(host.getPackageManager().getApplicationInfo(p,0)).toString();}
         catch(Exception e){return p;}}
-    private String previewTime(long t){return date(t).equals(date(System.currentTimeMillis()))?time(t):date(t);}
-    private String time(long t){return DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(t));}
+    private String previewTime(long t){long now=System.currentTimeMillis();return sameDay(t,now)?time(t):compactDate(t,now);}
+    private static boolean sameDay(long t,long now){
+        Calendar a=Calendar.getInstance(),b=Calendar.getInstance();a.setTimeInMillis(t);b.setTimeInMillis(now);
+        return a.get(Calendar.YEAR)==b.get(Calendar.YEAR)&&a.get(Calendar.DAY_OF_YEAR)==b.get(Calendar.DAY_OF_YEAR);
+    }
+    static String compactDate(long t,long now){
+        Calendar a=Calendar.getInstance(),b=Calendar.getInstance();a.setTimeInMillis(t);b.setTimeInMillis(now);
+        int currentYear=b.get(Calendar.YEAR);b.add(Calendar.DAY_OF_YEAR,-1);
+        if(a.get(Calendar.YEAR)==b.get(Calendar.YEAR)&&a.get(Calendar.DAY_OF_YEAR)==b.get(Calendar.DAY_OF_YEAR))return "Ayer";
+        return new java.text.SimpleDateFormat(a.get(Calendar.YEAR)==currentYear?"dd/MM":"dd/MM/yy",Locale.ROOT).format(new Date(t));
+    }
+    private String time(long t){return android.text.format.DateFormat.getTimeFormat(host).format(new Date(t));}
     private String date(long t){return DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(t));}
     private TextView initial(String name){
         String ch=name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(Locale.ROOT);
@@ -173,11 +183,7 @@ final class ConversationScreen {
             }
         });
         root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
-        if(detail){
-            TextView archive=d.text("Historial local · Solo lectura",12,d.muted,false);archive.setGravity(Gravity.CENTER);
-            archive.setPadding(d.dp(12),d.dp(8),d.dp(12),d.dp(8));archive.setBackground(d.shape(d.soft,24));
-            d.add(root,archive,10);
-        }
+        if(detail){list.setPadding(0,0,0,d.dp(8));list.setClipToPadding(false);}
         if(!detail&&term.isEmpty()&&fresh(cachedHome,homeLimit)){
             CaptureDiagnostics.add(host,"homeHit");drawHome(cachedHome.rows,cachedHome.more);measured(false);prefetch(cachedHome.rows);
         }else if(detail&&term.isEmpty()&&filter.equals("Todos")&&fresh(cachedChats.get(selectedKey()),limit)){
@@ -412,7 +418,9 @@ final class ConversationScreen {
             TextView name=d.text(title(r),19,d.ink,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);text.addView(name);
             TextView preview=d.text(r.optString("body"),16,d.ink,false);preview.setMaxLines(1);preview.setEllipsize(TextUtils.TruncateAt.END);text.addView(preview);
             row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
-            row.addView(d.text(previewTime(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setOnLongClickListener(v->{deleteChat(r);return true;});row.setFocusable(true);return row;
+            TextView shortTime=d.text(previewTime(r.optLong("at")),12,d.muted,false);
+            shortTime.setContentDescription(date(r.optLong("at"))+" "+time(r.optLong("at")));shortTime.setSingleLine(true);
+            row.addView(shortTime);row.setOnClickListener(v->select(r));row.setOnLongClickListener(v->{deleteChat(r);return true;});row.setFocusable(true);return row;
     }
     private void deleteChat(JSONObject r){
         new AlertDialog.Builder(host).setTitle("Eliminar chat")
@@ -479,8 +487,11 @@ final class ConversationScreen {
                 reportedDelete||edited?d.edge(d.orangeSoft,14,d.orange):d.shape(mediaOnly?android.graphics.Color.TRANSPARENT:d.surface,14));
             if(mediaOnly)bubble.setPadding(0,0,0,0);
             String sender=r.optString("sender");if(!sender.isEmpty()&&!sender.equals(topic))d.add(bubble,d.text(sender,13,d.accent,true),4);
+            if(e.confirmedDelete)eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje eliminado");
+            else if(reportedDelete)eventTitle(bubble,R.drawable.mb_trash,d.orange,"Posible mensaje eliminado");
             if(!e.older.isEmpty()){
-                eventTitle(bubble,R.drawable.mb_edit,d.orange,e.confirmedEdit?"Mensaje Editado":reportedDelete?"Versiones conservadas":"Posible mensaje editado");
+                if(e.confirmedDelete||reportedDelete) d.add(bubble,d.text("Versiones conservadas",12,d.muted,true),4);
+                else eventTitle(bubble,R.drawable.mb_edit,d.orange,e.confirmedEdit?"Mensaje editado":"Posible mensaje editado");
                 for(int j=0;j<e.older.size();j++){
                     JSONObject previous=e.older.get(j);
                     d.add(bubble,d.text("Versión "+(j+1)+" · "+time(previous.optLong("at")),11,d.muted,false),2);
@@ -488,13 +499,13 @@ final class ConversationScreen {
                     before.setPaintFlags(before.getPaintFlags()|Paint.STRIKE_THRU_TEXT_FLAG);d.add(bubble,before,5);
                 }
                 d.add(bubble,d.text("Versión más reciente",11,d.orange,true),3);
-            }else if(e.confirmedEdit)eventTitle(bubble,R.drawable.mb_edit,d.orange,"Mensaje Editado");
-            else if(History.UPDATE.equals(r.optString("kind")))eventTitle(bubble,R.drawable.mb_edit,d.orange,"Aviso actualizado");
-            if(e.confirmedDelete)eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje Eliminado");
-            else if(reportedDelete)eventTitle(bubble,R.drawable.mb_trash,d.orange,"Posible mensaje eliminado");
+            }else if(!e.confirmedDelete&&!reportedDelete){
+                if(e.confirmedEdit)eventTitle(bubble,R.drawable.mb_edit,d.orange,"Mensaje editado");
+                else if(History.UPDATE.equals(r.optString("kind")))eventTitle(bubble,R.drawable.mb_edit,d.orange,"Aviso actualizado");
+            }
             if(!r.optString("body").isEmpty()&&!mediaOnly){
-                TextView message=d.text(r.optString("body"),15,d.ink,false);
-                message.setMaxWidth(Math.max(d.dp(120),host.getResources().getDisplayMetrics().widthPixels-d.dp(80)));d.add(bubble,message,4);
+                TextView message=d.text(r.optString("body"),16,d.ink,false);
+                message.setMaxWidth(Math.max(d.dp(120),host.getResources().getDisplayMetrics().widthPixels-d.dp(96)));message.setLineSpacing(d.dp(2),1f);d.add(bubble,message,2);
             }
             LinearLayout pair=null;int count=0;
             final boolean canPair=host.getResources().getDisplayMetrics().widthPixels>=d.dp(390);
@@ -506,7 +517,7 @@ final class ConversationScreen {
                     addFile(pair,item,link.getValue(),e.inferredFiles.contains(item.hash));count++;
                 }else{pair=null;count=0;addFile(bubble,item,link.getValue(),e.inferredFiles.contains(item.hash));}
             }
-            TextView timestamp=d.text(time(r.optLong("at")),11,d.muted,false);timestamp.setGravity(Gravity.END);bubble.addView(timestamp);
+            TextView timestamp=d.text(time(r.optLong("at")),12,d.muted,false);timestamp.setGravity(Gravity.END);bubble.addView(timestamp);
             bubble.setOnLongClickListener(v->{
                 new AlertDialog.Builder(host).setItems(new String[]{"Asociar copia de un archivo","Eliminar esta copia local"},(dialog,n)->{
                     if(n==0)chooseCopy(r);
@@ -526,7 +537,7 @@ final class ConversationScreen {
     }
     private void eventTitle(LinearLayout bubble,int resource,int color,String title){
         LinearLayout row=d.row();row.addView(d.icon(resource,color),d.dp(20),d.dp(20));
-        TextView label=d.text(title,15,color,true);label.setPadding(d.dp(7),0,0,0);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));d.add(bubble,row,6);
+        TextView label=d.text(title,14,color,true);label.setPadding(d.dp(7),0,0,0);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));d.add(bubble,row,6);
     }
     static int mediaWidth(String mime){return "image/webp".equals(mime)?96:152;}
     static int mediaHeight(String mime){return "image/webp".equals(mime)?96:116;}
@@ -537,7 +548,7 @@ final class ConversationScreen {
         if(visual){
             FrameLayout frame=new FrameLayout(host);
             ImageView picture=d.icon(item.mime.startsWith("video/")?R.drawable.mb_video:R.drawable.mb_image,d.accent);
-            picture.setScaleType(sticker?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
+            picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
             picture.setBackground(d.shape(sticker?android.graphics.Color.TRANSPARENT:d.soft,10));picture.setClipToOutline(!sticker);
             if(sticker)file.setBackground(d.ripple(android.graphics.Color.TRANSPARENT,12));
             frame.addView(picture,new FrameLayout.LayoutParams(-1,-1));

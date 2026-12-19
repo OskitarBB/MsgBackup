@@ -39,7 +39,7 @@ final class BackupScreen {
         mediaButton=d.button("Elegir archivos",false,false,v->choose(false));d.add(create,mediaButton,12);
         export=d.button("Exportar selección",true,false,v->document(true));d.add(create,export,0);
         LinearLayout recovery=d.card(list);
-        recovery.addView(d.badge(R.drawable.mb_archive,d.blue,d.blueSoft),dp(48),dp(48));
+        recovery.addView(d.badge(R.drawable.mb_archive,d.accent,d.soft),dp(48),dp(48));
         d.section(recovery,"Restaurar una copia");
         d.note(recovery,"Se incorporan elementos compatibles con tus reglas de privacidad y retención. Los duplicados se omiten.");
         restore=d.button("Abrir una copia",false,false,v->document(false));d.add(recovery,restore,0);

@@ -39,14 +39,14 @@ public final class HistoryScreen {
         Design ui=new Design(a); LinearLayout statusCard=ui.card(p);
         eventHeader(a,statusCard,"Estado de captura",History.status(a),R.drawable.mb_shield,ui.accent,ui.soft);
         ui.note(statusCard,instructions());
-        button(a,p,"Diagnóstico de captura",()->CaptureDiagnostics.show(a));
-        button(a,p,"Acceso a notificaciones en Android",()->{
+        button(a,statusCard,"Diagnóstico de captura",()->CaptureDiagnostics.show(a));
+        button(a,statusCard,"Acceso a notificaciones en Android",()->{
             try { a.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); }
             catch(ActivityNotFoundException e){notice(a,"Abre Ajustes de Android y busca Acceso a notificaciones.");}
         });
         SharedPreferences prefs=History.prefs(a);
         boolean active=prefs.getBoolean("active",false);
-        button(a,p,active?"Pausar captura":"Activar captura",()->{
+        button(a,statusCard,active?"Pausar captura":"Activar captura",()->{
             if(!active) {
                 if(!History.granted(a)){notice(a,"Concede primero el acceso a notificaciones.");return;}
                 if(History.allowed(a).isEmpty()){notice(a,"Selecciona primero una aplicación.");return;}
@@ -61,11 +61,11 @@ public final class HistoryScreen {
             }
             prefs.edit().putBoolean("active",!active).apply();AutoMedia.invalidate(a,"active"); privacy(a,p);
         });
-        ui.section(p,"Aplicaciones autorizadas");
+        LinearLayout apps=ui.card(p);ui.section(apps,"Aplicaciones autorizadas");
         Set<String> allowed=History.allowed(a);
-        text(a,p,allowed.isEmpty()?"Ninguna seleccionada":android.text.TextUtils.join("\n",allowed),15);
-        button(a,p,"Elegir aplicaciones",()->chooseApps(a,p));
-        button(a,p,"Añadir por identificador",()->{
+        text(a,apps,allowed.isEmpty()?"Ninguna seleccionada":android.text.TextUtils.join("\n",allowed),15);
+        button(a,apps,"Elegir aplicaciones",()->chooseApps(a,p));
+        button(a,apps,"Añadir por identificador",()->{
             EditText pkg=new EditText(a); pkg.setSingleLine(true); pkg.setHint("com.ejemplo.mensajes");
             new AlertDialog.Builder(a).setTitle("Identificador de aplicación").setView(pkg).setNegativeButton("Cancelar",null)
             .setPositiveButton("Añadir",(d,w)->{
@@ -75,20 +75,20 @@ public final class HistoryScreen {
                 prefs.edit().putStringSet("apps",next).apply();AutoMedia.invalidate(a,"apps"); privacy(a,p);
             }).show();
         });
-        ui.section(p,"Conversaciones excluidas");
-        text(a,p,"Escribe un nombre o fragmento por línea. Se compara con el título y el remitente visibles.",15);
-        EditText excluded=ui.field("Nombre visible",prefs.getString("excluded",""),false); excluded.setMinLines(2); excluded.setGravity(Gravity.TOP); ui.add(p,excluded,8);
-        button(a,p,"Guardar exclusiones",()->{prefs.edit().putString("excluded",excluded.getText().toString()).apply();AutoMedia.invalidate(a,"excluded");notice(a,"Exclusiones guardadas.");});
-        ui.section(p,"Retención del historial");
-        button(a,p,"Conservar "+History.days(a)+" días",()->{
+        LinearLayout exclusions=ui.card(p);ui.section(exclusions,"Conversaciones excluidas");
+        text(a,exclusions,"Escribe un nombre o fragmento por línea. Se compara con el título y el remitente visibles.",15);
+        EditText excluded=ui.field("Nombre visible",prefs.getString("excluded",""),false); excluded.setMinLines(2); excluded.setGravity(Gravity.TOP); ui.add(exclusions,excluded,8);
+        button(a,exclusions,"Guardar exclusiones",()->{prefs.edit().putString("excluded",excluded.getText().toString()).apply();AutoMedia.invalidate(a,"excluded");notice(a,"Exclusiones guardadas.");});
+        LinearLayout retention=ui.card(p);ui.section(retention,"Retención del historial");
+        button(a,retention,"Conservar "+History.days(a)+" días",()->{
             int[] days={1,7,30,90,365};
             new AlertDialog.Builder(a).setTitle("Conservar registros durante").setItems(new String[]{"1 día","7 días","30 días","90 días","365 días"},(d,w)->{
                 Runnable save=()->{prefs.edit().putInt("days",days[w]).apply(); LocalEvents.changed(); History.prune(a);privacy(a,p);};
                 if(days[w]<History.days(a)) confirm(a,"¿Eliminar registros anteriores a "+days[w]+" días?",save); else save.run();
             }).show();
         });
-        text(a,p,"Una retirada solo indica que Android retiró una notificación. Una actualización describe un cambio del aviso. El estado del mensaje en la aplicación de origen es desconocido. Al pausar o revocar el acceso se detienen las nuevas observaciones.",15);
-        button(a,p,"Eliminar todo el historial",()->confirm(a,"¿Eliminar todas las observaciones guardadas en este dispositivo?",()->{History.clear(a);notice(a,"Historial eliminado.");}));
+        text(a,retention,"Una retirada solo indica que Android retiró una notificación. Una actualización describe un cambio del aviso. El estado del mensaje en la aplicación de origen es desconocido. Al pausar o revocar el acceso se detienen las nuevas observaciones.",15);
+        button(a,retention,"Eliminar todo el historial",()->confirm(a,"¿Eliminar todas las observaciones guardadas en este dispositivo?",()->{History.clear(a);notice(a,"Historial eliminado.");}));
     }
     private static void chooseApps(Activity a,LinearLayout p) {
         Set<String> selected=History.allowed(a);
