@@ -89,13 +89,13 @@ final class AutoMedia {
     static synchronized boolean configureExpanded(Context c){
         if(!expandedPermission())return false;
         stop();
-        if(!prefs(c).edit().putBoolean("expanded",true).putLong("since",System.currentTimeMillis()).commit())return false;
+        if(!prefs(c).edit().putBoolean("expanded",true).remove("pending_matches").putLong("since",System.currentTimeMillis()).commit())return false;
         if(CaptureService.connected)start(c);
         return true;
     }
     static synchronized void leaveExpanded(Context c){
         stop();
-        prefs(c).edit().putBoolean("expanded",false).putLong("since",System.currentTimeMillis()).commit();
+        prefs(c).edit().putBoolean("expanded",false).remove("pending_matches").putLong("since",System.currentTimeMillis()).commit();
         if(CaptureService.connected)start(c);
     }
     static synchronized boolean configure(Context c,Uri tree){
@@ -106,7 +106,7 @@ final class AutoMedia {
             if(!granted(c,tree))return false;
             Uri old=selected(c);
             stop();
-            if(!prefs(c).edit().putBoolean("expanded",false).putString("tree",tree.toString()).putLong("since",System.currentTimeMillis()).commit())return false;
+            if(!prefs(c).edit().putBoolean("expanded",false).putString("tree",tree.toString()).remove("pending_matches").putLong("since",System.currentTimeMillis()).commit())return false;
             if(old!=null&&!old.equals(tree))try{resolver.releasePersistableUriPermission(old,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(RuntimeException ignored){}
             if(CaptureService.connected)start(c);return true;
         }catch(RuntimeException e){return false;}
@@ -150,7 +150,7 @@ final class AutoMedia {
     static synchronized void invalidate(Context c,String key){
         generation++;clearWatchers();
         if(configured(c)&&Arrays.asList("active","apps","capture_media","excluded").contains(key))
-            prefs(c).edit().putLong("since",System.currentTimeMillis()).commit();
+            prefs(c).edit().remove("pending_matches").putLong("since",System.currentTimeMillis()).commit();
         kick(c);
     }
     static synchronized void kick(Context c){
@@ -315,6 +315,98 @@ final class AutoMedia {
             }
         }catch(Exception e){CaptureDiagnostics.add(c,"autoError");}
     }
+    private static final long MATCH_TTL=600000L, MATCH_SETTLE=25000L;
+    private static final class PendingMatch {
+        final String hash,pkg;final long arrival,duration,queued;
+        PendingMatch(String hash,String pkg,long arrival,long duration,long queued){
+            this.hash=hash;this.pkg=pkg;this.arrival=arrival;this.duration=duration;this.queued=queued;
+        }
+        String encode(){return hash+"|"+pkg+"|"+arrival+"|"+duration+"|"+queued;}
+        static PendingMatch decode(String value){
+            try{
+                String[] a=value.split("\\|",-1);
+                if(a.length!=5||!a[0].matches("[0-9a-f]{64}")||!ConversationNotice.whatsapp(a[1]))return null;
+                return new PendingMatch(a[0],a[1],Long.parseLong(a[2]),Long.parseLong(a[3]),Long.parseLong(a[4]));
+            }catch(RuntimeException e){return null;}
+        }
+    }
+    private static List<PendingMatch> pendingMatches(Context c,long now){
+        List<PendingMatch> list=new ArrayList<>();
+        for(String value:prefs(c).getStringSet("pending_matches",Collections.emptySet())){
+            PendingMatch m=PendingMatch.decode(value);
+            if(m!=null&&m.queued<=now&&now-m.queued<=MATCH_TTL)list.add(m);
+        }
+        list.sort(Comparator.comparingLong(m->m.queued));
+        return list;
+    }
+    private static void saveMatches(Context c,List<PendingMatch> matches){
+        Set<String> encoded=new HashSet<>();
+        for(PendingMatch m:matches)encoded.add(m.encode());
+        if(!prefs(c).edit().putStringSet("pending_matches",encoded).commit())throw new IllegalStateException("No se pudo registrar coincidencias");
+    }
+    // Read duration from the authorized original file, never from hidden or private app storage.
+    private static long duration(Context c,Uri tree,FileInfo f){
+        if(!f.mime.startsWith("audio/")&&!f.mime.startsWith("video/"))return -1;
+        android.media.MediaMetadataRetriever r=new android.media.MediaMetadataRetriever();
+        try{
+            if(f.direct!=null)r.setDataSource(f.direct.getPath());
+            else r.setDataSource(c,DocumentsContract.buildDocumentUriUsingTree(tree,f.id));
+            return Long.parseLong(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+        }catch(Exception e){return -1;}finally{try{r.release();}catch(Exception ignored){}}
+    }
+    static List<String> candidates(JSONArray rows,String pkg,String name,String mime,long arrival,long duration){
+        List<String> exact=new ArrayList<>(),timed=new ArrayList<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject r=rows.optJSONObject(i);
+            if(r==null||!pkg.equals(r.optString("pkg")))continue;
+            String kind=r.optString("kind"),body=r.optString("body"),id=r.optString("id");
+            if(id.isEmpty()||!History.MESSAGE.equals(kind)&&!History.POST.equals(kind)&&!History.UPDATE.equals(kind)
+                ||!ConversationNotice.visible(pkg,r.optString("topic"),body,kind))continue;
+            long delta=Math.abs(r.optLong("at")-arrival);
+            if(delta<=120000L&&(filenameMention(body,name)||MediaMatch.typedPdfName(body,name))
+                &&!exact.contains(id))exact.add(id);
+            if(MediaMatch.durationMatches(body,mime,duration,delta)&&!timed.contains(id))timed.add(id);
+        }
+        return exact.isEmpty()?timed:exact;
+    }
+    private static void reconcile(Context c,String pkg,Uri tree,long epoch,Media media)throws Exception{
+        long now=System.currentTimeMillis(),since=prefs(c).getLong("since",0);
+        List<PendingMatch> pending=pendingMatches(c,now);
+        if(pending.isEmpty()){synchronized(AutoMedia.class){if(live(c,pkg,tree,epoch))saveMatches(c,pending);}return;}
+        List<PendingMatch> source=new ArrayList<>();
+        for(PendingMatch m:pending)if(pkg.equals(m.pkg)&&m.arrival>=since)source.add(m);
+        if(source.isEmpty())return;
+        long earliest=now;for(PendingMatch m:source)earliest=Math.min(earliest,m.arrival);
+        JSONArray rows=History.query(c,"pkg=? AND at>=? AND kind<>? AND kind<>?",new String[]{pkg,Long.toString(Math.max(since,earliest-120000L)),History.REMOVE,History.GROUP},"300");
+        if(rows.length()>=300)return;
+        Set<String> linked=ChatLinks.linkedHashes(c);
+        Map<PendingMatch,List<String>> possible=new LinkedHashMap<>();
+        Map<String,Integer> reverse=new HashMap<>();
+        Map<PendingMatch,Media.Item> items=new HashMap<>();
+        for(PendingMatch m:source){
+            if(!live(c,pkg,tree,epoch))return;
+            Media.Item item=media.get(m.hash);
+            if(item==null||item.status||linked.contains(m.hash)){pending.remove(m);continue;}
+            List<String> hits=candidates(rows,pkg,item.name,item.mime,m.arrival,m.duration);
+            possible.put(m,hits);items.put(m,item);
+            for(String id:hits)reverse.merge(id,1,Integer::sum);
+        }
+        synchronized(AutoMedia.class){
+            if(!live(c,pkg,tree,epoch))return;
+            for(Map.Entry<PendingMatch,List<String>> e:possible.entrySet()){
+                PendingMatch m=e.getKey();List<String> hits=e.getValue();
+                if(now-m.queued<MATCH_SETTLE||hits.size()!=1)continue;
+                String id=hits.get(0);
+                if(reverse.get(id)!=1||!History.contains(c,id)||!ChatLinks.get(c,id).isEmpty()||ChatLinks.linkedHashes(c).contains(m.hash))continue;
+                ChatLinks.addFolder(c,id,m.hash);pending.remove(m);
+                CaptureDiagnostics.add(c,"autoLinked");
+                Media.Item file=items.get(m);
+                if(uniqueCandidate(rows,pkg,file.name,m.arrival)==null)CaptureDiagnostics.add(c,"autoDuration");
+            }
+            saveMatches(c,pending);
+        }
+        if(!pending.isEmpty())schedule(c,30);
+    }
     private static void scanSource(Context c,String pkg,Uri tree,long epoch,boolean full)throws Exception{
         long since=prefs(c).getLong("since",0);if(since<=0)return;
         long now=System.currentTimeMillis();
@@ -327,9 +419,7 @@ final class AutoMedia {
             list(c,tree,parent,since,now,files,seen,parent.equals(ROOT)||parent.equals(BUSINESS_ROOT),epoch);
         }
         files.sort(Comparator.comparingLong((FileInfo f)->f.arrival).thenComparing(f->f.id));
-        Map<String,Integer> names=new HashMap<>();
-        for(FileInfo f:files)names.merge(f.name.toLowerCase(Locale.ROOT),1,Integer::sum);
-        JSONArray rows=null;Media media=new Media(c);int processed=0;long bytes=0;
+        Media media=new Media(c);int processed=0;long bytes=0;
         for(FileInfo f:files){
             if(!live(c,pkg,tree,epoch)||processed>=12||bytes>=BATCH_BYTES||seen.size()>=10000)break;
             String key=f.key();if(seen.contains(key))continue;
@@ -355,23 +445,24 @@ final class AutoMedia {
                     };
                     hash=media.importStream(guarded,f.name,f.mime,false,f.arrival,false,()->live(c,pkg,tree,epoch)&&f.unchanged(),f.size);
                 }
+                long length=duration(c,tree,f);
                 synchronized(AutoMedia.class){
                     if(!live(c,pkg,tree,epoch))return;
+                    List<PendingMatch> matches=pendingMatches(c,System.currentTimeMillis());
+                    if(matches.size()<96&&f.unchanged()&&!ChatLinks.linkedHashes(c).contains(hash)&&matches.stream().noneMatch(m->m.hash.equals(hash))){
+                        matches.add(new PendingMatch(hash,pkg,f.arrival,length,System.currentTimeMillis()));saveMatches(c,matches);
+                    }
                     seen.add(key);
                     if(!prefs(c).edit().putStringSet("seen",new HashSet<>(seen)).putLong("saved",prefs(c).getLong("saved",0)+1).commit())throw new IOException("No se pudo registrar el archivo");
                     if(f.direct!=null)arrivals.remove(f.direct.getPath());
                 }
                 CaptureDiagnostics.add(c,"autoSaved");CaptureDiagnostics.add(c,category(f.name));
-                if(names.get(f.name.toLowerCase(Locale.ROOT))==1){
-                    if(rows==null)rows=History.query(c,"pkg=? AND at>=? AND kind<>? AND kind<>?",new String[]{pkg,Long.toString(Math.max(since,now-600000L)),History.REMOVE,History.GROUP},"300");
-                    String id=rows.length()>=300?null:uniqueCandidate(rows,pkg,f.name,f.arrival);
-                    if(id!=null&&live(c,pkg,tree,epoch)&&History.contains(c,id)){ChatLinks.addFolder(c,id,hash);CaptureDiagnostics.add(c,"autoLinked");}
-                    else CaptureDiagnostics.add(c,"autoPending");
-                }else CaptureDiagnostics.add(c,"autoPending");
+                CaptureDiagnostics.add(c,"autoPending");
                 LocalEvents.changed();
             }catch(StoragePolicy.Limited e){CaptureDiagnostics.add(c,"autoLimit");}
             catch(Exception e){if(live(c,pkg,tree,epoch))CaptureDiagnostics.add(c,"autoError");}
         }
+        reconcile(c,pkg,tree,epoch,media);
         CaptureDiagnostics.add(c,"autoScan");
     }
 }

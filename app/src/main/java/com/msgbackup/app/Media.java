@@ -76,6 +76,21 @@ public final class Media {
         Collections.sort(items,Comparator.comparingLong((Item i)->i.date).reversed().thenComparing(i->i.name).thenComparing(i->i.hash));
         return items;
     }
+    static final class Catalog {
+        final List<Item> items=new ArrayList<>();
+        int unreadable;
+    }
+    // Only the display may skip a damaged entry. Backup/export still fails closed.
+    Catalog catalog(boolean statuses,String search){
+        Catalog result=new Catalog();String needle=search==null?"":search.toLowerCase(Locale.ROOT);
+        try(Cursor cursor=db().query(TABLE,COLS,statuses?"status=1":null,null,null,null,"date DESC,sha256")){
+            while(cursor.moveToNext()){
+                try{Item item=new Item(ctx,cursor);if(item.name.toLowerCase(Locale.ROOT).contains(needle))result.items.add(item);}
+                catch(RuntimeException e){result.unreadable++;}
+            }
+        }
+        return result;
+    }
     List<Item> nearby(long from,long until){
         List<Item> items=new ArrayList<>();
         try(Cursor c=db().query(TABLE,COLS,"status=0 AND date>=? AND date<=?",new String[]{Long.toString(from),Long.toString(until)},null,null,"date DESC,sha256","100")){

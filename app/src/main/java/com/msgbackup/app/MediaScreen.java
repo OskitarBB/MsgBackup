@@ -32,6 +32,7 @@ public final class MediaScreen {
     private GridView list;
     private boolean grid=true;
     private int generation;
+    private boolean loading,refreshAgain;
     public MediaScreen(Activity activity){this.activity=activity;media=new Media(activity);}
     private int dp(int n){return (int)(activity.getResources().getDisplayMetrics().density*n+0.5f);}
     private LinearLayout column(){LinearLayout l=new LinearLayout(activity);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -39,7 +40,7 @@ public final class MediaScreen {
     private void toast(String text){if(!closed) Toast.makeText(activity,text,Toast.LENGTH_LONG).show();}
     public View show(boolean statuses) {
         if(list==null || this.statuses!=statuses){search="";filter="Todos";}
-        this.statuses=statuses;
+        this.statuses=statuses;generation++;
         Design d=new Design(activity);
         LinearLayout root=d.col();root.setPadding(dp(16),dp(4),dp(16),dp(8));
         
@@ -56,8 +57,8 @@ public final class MediaScreen {
             refresh();
         });
         controls.addView(toggle,new LinearLayout.LayoutParams(-2,-2));d.add(root,controls,12);
-        empty=d.text("",15,d.muted,false);empty.setGravity(Gravity.CENTER);d.pad(empty,20);
-        empty.setBackground(d.outline(d.surface,18));d.add(root,empty,8);
+        empty=d.text("Consultando biblioteca…",15,d.muted,false);empty.setGravity(Gravity.CENTER);d.pad(empty,20);
+        empty.setBackground(d.outline(d.surface,18));empty.setOnClickListener(v->refresh());d.add(root,empty,8);
         list=new GridView(activity);list.setNumColumns(grid?2:1);list.setHorizontalSpacing(dp(10));list.setVerticalSpacing(dp(10));
         list.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);list.setClipToPadding(false);
         root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
@@ -75,20 +76,37 @@ public final class MediaScreen {
     }
     void refresh(){
         if(closed || list==null)return;
-        final int request=++generation; final String term=search,type=filter; final boolean states=statuses;
+        if(loading){refreshAgain=true;return;}
+        loading=true;
+        final int request=generation;final String term=search,type=filter;final boolean states=statuses;
         io.execute(()->{
-            try {
-                List<Media.Item> items=media.list(states,term);
+            Media.Catalog catalog=null;
+            try{
+                catalog=media.catalog(states,term);
+                if(catalog.unreadable>0)CaptureDiagnostics.add(activity,"catalogError");
+                List<Media.Item> items=catalog.items;
                 if(type.equals("Sin asociar")){Set<String> linked=ChatLinks.linkedHashes(activity);items.removeIf(i->linked.contains(i.hash));}
-                else if(!type.equals("Todos")) items.removeIf(i->type.equals("Favoritos")?!i.favorite:!Media.kind(i.mime).equals(type));
-                activity.runOnUiThread(()->{
-                    if(closed||request!=generation)return;
-                    list.setAdapter(new Rows(items));
-                    empty.setVisibility(items.isEmpty()?View.VISIBLE:View.GONE);
-                    empty.setText(!term.isEmpty()||!type.equals("Todos")?"Sin coincidencias.":states?
-                        "Aún no hay estados guardados. Importa imágenes o videos que tengas permiso para conservar.":"Elige un archivo para guardar una copia local.");
-                });
-            }catch(RuntimeException e){activity.runOnUiThread(()->toast("No se pudo leer el catálogo."));}
+                else if(!type.equals("Todos"))items.removeIf(i->type.equals("Favoritos")?!i.favorite:!Media.kind(i.mime).equals(type));
+            }catch(RuntimeException ex){catalog=null;CaptureDiagnostics.add(activity,"catalogError");}
+            final Media.Catalog result=catalog;
+            activity.runOnUiThread(()->{
+                loading=false;if(closed)return;
+                if(request==generation&&term.equals(search)&&type.equals(filter)&&states==statuses){
+                    if(result==null){
+                        empty.setText("No se pudo leer la biblioteca. Toca para reintentar. Tus copias no se han borrado.");
+                        empty.setVisibility(View.VISIBLE);
+                    }else{
+                        list.setAdapter(new Rows(result.items));
+                        String message=result.unreadable>0?result.unreadable+" archivos no se pudieron leer. Toca para reintentar.":
+                            !term.isEmpty()||!type.equals("Todos")?"Sin coincidencias.":states?
+                            "No hay estados guardados. Importa fotos o videos que tengas permiso para conservar.":
+                            "No hay copias guardadas. Importa archivos o revisa Multimedia automática en Ajustes.";
+                        empty.setText(message);
+                        empty.setVisibility(result.items.isEmpty()||result.unreadable>0?View.VISIBLE:View.GONE);
+                    }
+                }else refreshAgain=true;
+                if(refreshAgain){refreshAgain=false;refresh();}
+            });
         });
     }
     private final class Rows extends BaseAdapter {

@@ -239,6 +239,20 @@ public final class Checks extends Instrumentation {
             JSONObject typed=new JSONObject(candidate.toString()).put("body","📄 Envió un PDF.: VERANO_2027 (4 páginas)");
             check(id.equals(AutoMedia.uniqueCandidate(new JSONArray().put(typed),"com.whatsapp","VERANO_2027.pdf",now)),"Unique typed PDF notice linked");
             check(AutoMedia.uniqueCandidate(new JSONArray().put(typed).put(new JSONObject(another.toString()).put("body","Envió un PDF.: VERANO_2027 (4 páginas)")),"com.whatsapp","VERANO_2027.pdf",now)==null,"Ambiguous typed PDF refused");
+            check(MediaMatch.noticeDuration("🎙️ Envió un mensaje de voz. (0:04)")==4
+                &&MediaMatch.noticeDuration("Envió un video. (1:02:03)")==3723,"Media duration parsed");
+            check(MediaMatch.noticeDuration("Envió un video. (0:67)")==-1
+                &&MediaMatch.noticeDuration("Envió un video. (0:04) texto")==-1,"Malformed duration or caption rejected");
+            check(MediaMatch.durationMatches("Envió un mensaje de voz. (0:04)","audio/ogg",4200,1000)
+                &&!MediaMatch.durationMatches("Envió un mensaje de voz. (0:04)","audio/ogg",9000,1000),"Duration evidence required");
+            check(!MediaMatch.durationMatches("Envió un video. (0:04)","audio/ogg",4000,1000)
+                &&!MediaMatch.durationMatches("Envió un video. (0:04)","video/mp4",4000,31000),"Wrong type or distant time rejected");
+            JSONObject voice=new JSONObject(candidate.toString()).put("body","🎙️ Envió un mensaje de voz. (0:04)");
+            check(AutoMedia.candidates(new JSONArray().put(voice),"com.whatsapp","PTT-QA.opus","audio/ogg",now,4000).equals(java.util.Collections.singletonList(id)),"Duration candidate");
+            JSONObject voiceOther=new JSONObject(voice.toString()).put("id",UUID.randomUUID().toString()).put("topic","Otro chat");
+            check(AutoMedia.candidates(new JSONArray().put(voice).put(voiceOther),"com.whatsapp","PTT-QA.opus","audio/ogg",now,4000).size()==2,"Ambiguous voices detected");
+            check(AutoMedia.candidates(new JSONArray().put(typed),"com.whatsapp","VERANO_2027.pdf","application/pdf",now+60000,-1).equals(java.util.Collections.singletonList(id)),"Delayed document matched by name");
+            check(AutoMedia.candidates(new JSONArray().put(voice),"com.whatsapp.w4b","PTT-QA.opus","audio/ogg",now,4000).isEmpty(),"No cross-package duration match");
             check(MediaMatch.matchesType("audio/","audio/ogg")&&!MediaMatch.matchesType("audio/","video/mp4"),"Suggestion MIME filter");
             check(ConversationScreen.mediaWidth("image/webp")==96&&ConversationScreen.mediaHeight("image/webp")==96&&ConversationScreen.mediaHeight("video/mp4")<=140,"Compact thumbnail limits");
             android.content.res.Configuration linenLight=new android.content.res.Configuration(c.getResources().getConfiguration());
@@ -441,6 +455,13 @@ public final class Checks extends Instrumentation {
             }
 
             ChatLinks.add(c,id,hash,true);
+            Media.Catalog displayCatalog=media.catalog(false,"QA-document");
+            boolean shownCopy=false;
+            for(Media.Item copy:displayCatalog.items)if(copy.hash.equals(hash))shownCopy=true;
+            check(shownCopy&&displayCatalog.unreadable==0,"Display catalogue has the imported copy");
+            boolean wronglyInStatus=false;
+            for(Media.Item copy:media.catalog(true,"QA-document").items)if(copy.hash.equals(hash))wronglyInStatus=true;
+            check(!wronglyInStatus,"Status catalogue excludes ordinary documents");
             check(Boolean.TRUE.equals(ChatLinks.get(c,id).get(hash)),"Manual conversation attachment");
             ChatLinks.addFolder(c,id,hash);
             check(ChatLinks.folder(c,id,hash)&&ChatLinks.linkedHashes(c).contains(hash)&&Boolean.FALSE.equals(ChatLinks.get(c,id).get(hash)),"Automatic folder association provenance");

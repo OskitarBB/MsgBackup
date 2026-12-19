@@ -590,7 +590,7 @@ final class ConversationScreen {
             TextView name=d.text(item.name,11,d.muted,false);name.setMaxWidth(d.dp(160));name.setSingleLine(true);name.setEllipsize(TextUtils.TruncateAt.END);file.addView(name);
         }
         if(inferred||manual||item.name.equals("Vista previa del aviso.png")){
-            TextView source=d.text(manual?"Asociada por ti":inferred?"Coincidencia por nombre":"Vista previa",10,d.muted,false);source.setMaxWidth(d.dp(160));file.addView(source);
+            TextView source=d.text(manual?"Asociada por ti":inferred?"Coincidencia probable":"Vista previa",10,d.muted,false);source.setMaxWidth(d.dp(160));file.addView(source);
         }
         file.setOnClickListener(v->mediaView.open(item));file.setFocusable(true);file.setContentDescription("Abrir "+item.name);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.bottomMargin=d.dp(5);lp.rightMargin=d.dp(5);bubble.addView(file,lp);

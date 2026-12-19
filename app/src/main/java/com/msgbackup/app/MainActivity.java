@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     private int pendingRequest, pendingResult;
     private int paper, ink, muted, card, accent;
     private TextView liveStatus;
-    private final LocalEvents.Listener chatChanged=(pkg,topic)->{if(chats!=null)chats.dataChanged(pkg,topic,!gated&&page.equals("Inicio"));if(pkg==null&&!gated&&page.equals("Archivos")&&media!=null)media.refresh();};
+    private final LocalEvents.Listener chatChanged=(pkg,topic)->{if(chats!=null)chats.dataChanged(pkg,topic,!gated&&page.equals("Inicio"));if(pkg==null&&!gated&&(page.equals("Archivos")||page.equals("Estados"))&&media!=null)media.refresh();};
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         public void run() {
@@ -75,6 +75,7 @@ public final class MainActivity extends Activity {
             chats.resumeCache();
             if(root==null || gated || page.equals("Privacidad") || page.equals("Fuentes") || page.equals("Multimedia") || page.equals("Almacenamiento"))display(page);
             else if(page.equals("Inicio"))chats.changed();
+            else if(page.equals("Archivos")||page.equals("Estados"))media.refresh();
             deliverPending();
         }
         clock.removeCallbacks(refresh);
