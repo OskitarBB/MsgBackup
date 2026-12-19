@@ -19,18 +19,18 @@ final class Design {
     Design(Context c) {
         this.c=c;
         dark=(c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
-        bg=dark?0xff10131b:0xfff3f5f9;
-        surface=dark?0xff1c2331:0xffffffff;
-        ink=dark?0xfff1f3fc:0xff182033;
-        muted=dark?0xffaab4c8:0xff505d73;
-        accent=dark?0xffa6a7ff:0xff4845ad;
-        onAccent=dark?0xff17182e:0xffffffff;
-        soft=dark?0xff30334f:0xffe7e6fe;
-        line=dark?0xff303b50:0xffdce1eb;
-        orange=dark?0xffffca75:0xff885205; orangeSoft=dark?0xff362b20:0xfffff0d4;
-        blue=dark?0xffadc4ff:0xff3158a1; blueSoft=dark?0xff263956:0xffe6edff;
-        purple=dark?0xffd7baff:0xff6b479c; purpleSoft=dark?0xff403153:0xfff0e8fc;
-        danger=dark?0xffffb3b8:0xffa12e3c; dangerSoft=dark?0xff482932:0xfffce6e8;
+        bg=dark?0xff211b18:0xfffaf7f1;
+        surface=dark?0xff302824:0xfff1e9df;
+        ink=dark?0xfff8efe5:0xff28211e;
+        muted=dark?0xffc3b2a6:0xff68574e;
+        accent=dark?0xffe49a80:0xffa64f36;
+        onAccent=dark?0xff241914:0xffffffff;
+        soft=dark?0xff46342b:0xffeaddce;
+        line=dark?0xff544338:0xffdfd1c2;
+        orange=dark?0xffffca75:0xff805000; orangeSoft=dark?0xff382b1e:0xfffff1d9;
+        blue=dark?0xffb1c9b9:0xff416b55; blueSoft=dark?0xff2f4036:0xffe4ece3;
+        purple=dark?0xffe5c5b1:0xff805944; purpleSoft=dark?0xff4a342c:0xfff3e5db;
+        danger=dark?0xffffaa9e:0xffa72d26; dangerSoft=dark?0xff492923:0xffffe6e0;
     }
     int dp(int n){return Math.round(c.getResources().getDisplayMetrics().density*n);}
     void pad(View v,int n){int p=dp(n);v.setPadding(p,p,p,p);}
@@ -41,11 +41,11 @@ final class Design {
     }
     GradientDrawable outline(int fill,int radius){GradientDrawable d=shape(fill,radius);d.setStroke(dp(1),line);return d;}
     RippleDrawable ripple(int fill,int radius){
-        return new RippleDrawable(ColorStateList.valueOf(dark?0x33ffffff:0x227479f5),shape(fill,radius),shape(0xffffffff,radius));
+        return new RippleDrawable(ColorStateList.valueOf(dark?0x33ffffff:0x22a64f36),shape(fill,radius),shape(0xffffffff,radius));
     }
     TextView text(CharSequence value,int size,int color,boolean strong){
         TextView t=new TextView(c);t.setText(value);t.setTextColor(color);t.setTextSize(size);
-        if(strong)t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        if(strong)t.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
         return t;
     }
     void add(LinearLayout p,View v,int gap){
@@ -68,8 +68,19 @@ final class Design {
     EditText field(String hint,String value,boolean single){
         EditText e=new EditText(c);e.setSingleLine(single);e.setHint(hint);e.setText(value);
         e.setTextColor(ink);e.setHintTextColor(muted);e.setTextSize(15);
-        e.setMinHeight(dp(48));e.setBackground(shape(surface,16));e.setPadding(dp(14),dp(10),dp(14),dp(10));return e;
+        e.setMinHeight(dp(48));e.setBackground(outline(soft,28));e.setPadding(dp(14),dp(10),dp(14),dp(10));return e;
     }
+    EditText search(String hint,String value){
+        EditText e=field(hint,value,true);
+        android.graphics.drawable.Drawable icon=c.getDrawable(R.drawable.mb_search).mutate();
+        icon.setTint(muted);icon.setBounds(0,0,dp(22),dp(22));
+        e.setCompoundDrawables(icon,null,null,null);e.setCompoundDrawablePadding(dp(12));
+        return e;
+    }
+    GradientDrawable edge(int fill,int radius,int stroke){
+        GradientDrawable result=shape(fill,radius);result.setStroke(dp(1),stroke);return result;
+    }
+    static int avatarIndex(String key){return Math.floorMod(key.hashCode(),4);}
     Spinner spinner(String[] values,int selected){
         Spinner s=new Spinner(c);ArrayAdapter<String> adapter=new ArrayAdapter<>(c,android.R.layout.simple_spinner_dropdown_item,values);
         s.setAdapter(adapter);s.setSelection(selected);s.setMinimumHeight(dp(48));s.setPadding(dp(9),0,dp(9),0);

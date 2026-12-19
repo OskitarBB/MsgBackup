@@ -241,6 +241,15 @@ public final class Checks extends Instrumentation {
             check(AutoMedia.uniqueCandidate(new JSONArray().put(typed).put(new JSONObject(another.toString()).put("body","Envió un PDF.: VERANO_2027 (4 páginas)")),"com.whatsapp","VERANO_2027.pdf",now)==null,"Ambiguous typed PDF refused");
             check(MediaMatch.matchesType("audio/","audio/ogg")&&!MediaMatch.matchesType("audio/","video/mp4"),"Suggestion MIME filter");
             check(ConversationScreen.mediaWidth("image/webp")==96&&ConversationScreen.mediaHeight("image/webp")==96&&ConversationScreen.mediaHeight("video/mp4")<=140,"Compact thumbnail limits");
+            android.content.res.Configuration linenLight=new android.content.res.Configuration(c.getResources().getConfiguration());
+            linenLight.uiMode=(linenLight.uiMode & ~android.content.res.Configuration.UI_MODE_NIGHT_MASK)|android.content.res.Configuration.UI_MODE_NIGHT_NO;
+            android.content.res.Configuration linenDark=new android.content.res.Configuration(linenLight);
+            linenDark.uiMode=(linenDark.uiMode & ~android.content.res.Configuration.UI_MODE_NIGHT_MASK)|android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            Design linenDay=new Design(c.createConfigurationContext(linenLight)),linenNight=new Design(c.createConfigurationContext(linenDark));
+            check(!linenDay.dark&&linenNight.dark&&linenDay.bg==0xfffaf7f1&&linenNight.bg==0xff211b18,"Linen themes");
+            check(Design.avatarIndex("Mamá")>=0&&Design.avatarIndex("Mamá")<4&&Design.avatarIndex("Mamá")==Design.avatarIndex("Mamá"),"Stable avatar palette");
+            check(ConversationScreen.plainMediaNotice("📸 Envió una foto.")&&ConversationScreen.plainMediaNotice("🎙️ Envió un mensaje de voz. (0:04)"),"Generic media notice can be represented by local attachment");
+            check(!ConversationScreen.plainMediaNotice("Envió una foto. Este es mi texto")&&!ConversationScreen.plainMediaNotice("Envió un PDF.: VERANO_2027 (4 páginas)"),"Caption and document name are preserved");
             check(DeletionEvidence.reported(new JSONObject(candidate.toString()).put("body","Se eliminó este mensaje.")),"Explicit deletion wording");
             check(!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("kind",History.REMOVE).put("body","Se eliminó este mensaje."))
                 &&!DeletionEvidence.reported(new JSONObject(candidate.toString()).put("body","Mensaje eliminado de prueba")),"Ordinary removal or similar text is not deletion evidence");

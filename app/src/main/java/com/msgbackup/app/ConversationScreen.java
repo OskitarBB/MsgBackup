@@ -23,6 +23,7 @@ final class ConversationScreen {
     private final MediaScreen mediaView;
     private final Media media;
     private final Design d;
+    private final InlineAudio audio;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final ExecutorService queries=Executors.newSingleThreadExecutor();
     private Future<?> pendingQuery,warmup;
@@ -71,7 +72,7 @@ final class ConversationScreen {
         refresh();
     }
     private final String[] types={"Todos","Texto","Ediciones y cambios","Eliminaciones","Imágenes","Videos","Audios","Documentos","GIFs","Stickers (WebP)","Otros archivos"};
-    ConversationScreen(MainActivity h,MediaScreen v){host=h;mediaView=v;media=new Media(h);d=new Design(h);}
+    ConversationScreen(MainActivity h,MediaScreen v){host=h;mediaView=v;media=new Media(h);d=new Design(h);audio=new InlineAudio(h);}
     boolean isDetail(){return detail;}
     void home(){detail=false;pkg="";topic="";term="";filter="Todos";limit=FIRST_CHAT;host.showChats();}
     void changed(){revision++;if(pendingQuery!=null)pendingQuery.cancel(true);cancelWarmup();main.removeCallbacks(delayed);main.postDelayed(delayed,120);}
@@ -80,16 +81,16 @@ final class ConversationScreen {
         cachedHome=null;cachedChats.remove(sourcePkg+"\n"+sourceTopic);
         if(visible&&(!detail||(pkg.equals(sourcePkg)&&topic.equals(sourceTopic))))changed();
     }
-    void pauseCache(){imageEpoch++;cacheSession++;cacheAllowed=false;clearPages();memo.stop();cancelWarmup();revision++;
+    void pauseCache(){audio.stop();imageEpoch++;cacheSession++;cacheAllowed=false;clearPages();memo.stop();cancelWarmup();revision++;
         main.removeCallbacks(delayed);if(pendingQuery!=null)pendingQuery.cancel(true);
         images.getQueue().clear();thumbs.evictAll();
     }
     void resumeCache(){cacheSession++;cacheAllowed=true;memo.start();}
-    void suspend(){main.removeCallbacks(delayed);cancelWarmup();if(list!=null){list.setAdapter(null);list.getRecycledViewPool().clear();}list=null;adapter=null;layout=null;olderLoading=false;olderAvailable=false;revision++;
+    void suspend(){audio.stop();main.removeCallbacks(delayed);cancelWarmup();if(list!=null){list.setAdapter(null);list.getRecycledViewPool().clear();}list=null;adapter=null;layout=null;olderLoading=false;olderAvailable=false;revision++;
         if(pendingQuery!=null)pendingQuery.cancel(true);
         images.getQueue().clear();
     }
-    void close(){closed=true;pauseCache();suspend();queries.shutdownNow();images.shutdownNow();io.shutdownNow();}
+    void close(){closed=true;pauseCache();suspend();audio.close();queries.shutdownNow();images.shutdownNow();io.shutdownNow();}
     private void toast(String text){if(!closed)Toast.makeText(host,text,Toast.LENGTH_SHORT).show();}
     private String title(JSONObject r){String x=r.optString("topic");return x.isEmpty()?r.optString("pkg"):x;}
     private String source(String p){if(p.equals("com.whatsapp"))return "WhatsApp";if(p.equals("com.whatsapp.w4b"))return "WhatsApp Business";if(p.equals("com.msgbackup.fixture"))return "Laboratorio";
@@ -100,7 +101,13 @@ final class ConversationScreen {
     private String date(long t){return DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(t));}
     private TextView initial(String name){
         String ch=name.isEmpty()?"?":name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(Locale.ROOT);
-        TextView a=d.text(ch,20,d.accent,true);a.setGravity(Gravity.CENTER);a.setBackground(d.shape(d.soft,50));return a;
+        int index=Design.avatarIndex(name);
+        int[] top={0xffad5c40,0xff756939,0xffd9b99b,0xffefb798};
+        int[] bottom={0xff91462f,0xff5f5428,0xffc39d7b,0xffdc9877};
+        TextView a=d.text(ch,23,index<2?0xffffffff:0xff39241b,true);a.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable gradient=new android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,new int[]{top[index],bottom[index]});
+        gradient.setCornerRadius(d.dp(50));a.setBackground(gradient);return a;
     }
     private void watch(EditText x){x.addTextChangedListener(new TextWatcher(){
         public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -111,25 +118,23 @@ final class ConversationScreen {
         visibleSince=SystemClock.elapsedRealtime();
         LinearLayout root=d.col();root.setPadding(d.dp(16),d.dp(4),d.dp(16),0);
         if(!detail){
-            LinearLayout state=d.row();d.pad(state,12);state.setBackground(d.shape(d.surface,16));
-            LinearLayout status=d.col();status.addView(d.text("Captura de mensajes",16,d.ink,true));
-            TextView current=d.text(History.status(host),13,d.muted,false);status.addView(current);
-            state.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+            LinearLayout state=d.row();state.setPadding(d.dp(14),0,d.dp(8),0);state.setBackground(d.shape(d.soft,26));
+            TextView current=d.text(History.status(host),14,d.ink,true);
+            current.setMaxLines(2);current.setMaxWidth(Math.max(d.dp(140),host.getResources().getDisplayMetrics().widthPixels-d.dp(120)));state.addView(current,new LinearLayout.LayoutParams(-2,-2));
             Switch sw=new Switch(host);sw.setContentDescription("Activar o pausar captura");sw.setChecked(History.prefs(host).getBoolean("active",false));
-            state.addView(sw);
+            state.addView(sw,d.dp(52),d.dp(48));
             sw.setOnCheckedChangeListener((b,on)->{
                 if(on&&(!History.granted(host)||History.allowed(host).isEmpty()||!CaptureService.visible(host))){
                     b.setOnCheckedChangeListener(null);b.setChecked(false);host.showSettings();return;
                 }
                 History.prefs(host).edit().putBoolean("active",on).apply();AutoMedia.invalidate(host,"active");
                 if(on)CaptureService.reconnect(host);
-                current.setText(History.status(host));
+                host.updateCaptureStatus(current);
             });
             current.setOnClickListener(v->host.showSettings());
-            d.add(root,state,12);
+            LinearLayout.LayoutParams stateLp=new LinearLayout.LayoutParams(-2,-2);stateLp.gravity=Gravity.CENTER_HORIZONTAL;stateLp.bottomMargin=d.dp(16);root.addView(state,stateLp);
             host.setCaptureStatus(current);
-            EditText search=d.field("Buscar conversación",term,true);d.add(root,search,10);watch(search);
-            d.section(root,"Chats");
+            EditText search=d.search("Buscar chats",term);d.add(root,search,18);watch(search);
         }else{
             LinearLayout bar=d.row();bar.setPadding(0,d.dp(8),0,d.dp(8));
             ImageView back=iconAction(R.drawable.mb_chevron,"Volver a chats",v->home());back.setRotation(180);
@@ -142,7 +147,7 @@ final class ConversationScreen {
             ImageView searchIcon=iconAction(R.drawable.mb_search,"Buscar dentro del chat",null);bar.addView(searchIcon,d.dp(48),d.dp(48));
             ImageView filterIcon=iconAction(R.drawable.mb_filter,"Filtrar conversación",null);bar.addView(filterIcon,d.dp(48),d.dp(48));
             d.add(root,bar,4);
-            EditText search=d.field("Buscar dentro del chat",term,true);d.add(root,search,8);watch(search);
+            EditText search=d.search("Buscar dentro del chat",term);d.add(root,search,8);watch(search);
             search.setVisibility(term.isEmpty()?View.GONE:View.VISIBLE);
             searchIcon.setOnClickListener(v->{
                 if(search.getVisibility()==View.VISIBLE){search.setText("");search.setVisibility(View.GONE);}
@@ -168,6 +173,11 @@ final class ConversationScreen {
             }
         });
         root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        if(detail){
+            TextView archive=d.text("Historial local · Solo lectura",12,d.muted,false);archive.setGravity(Gravity.CENTER);
+            archive.setPadding(d.dp(12),d.dp(8),d.dp(12),d.dp(8));archive.setBackground(d.shape(d.soft,24));
+            d.add(root,archive,10);
+        }
         if(!detail&&term.isEmpty()&&fresh(cachedHome,homeLimit)){
             CaptureDiagnostics.add(host,"homeHit");drawHome(cachedHome.rows,cachedHome.more);measured(false);prefetch(cachedHome.rows);
         }else if(detail&&term.isEmpty()&&filter.equals("Todos")&&fresh(cachedChats.get(selectedKey()),limit)){
@@ -342,7 +352,9 @@ final class ConversationScreen {
             h.column.removeAllViews();Cell c=rows.get(pos);
             switch(c.type){
                 case 0: d.add(h.column,homeRow(c.home),6);break;
-                case 1: {TextView stamp=d.text(c.signature,12,d.muted,true);stamp.setGravity(Gravity.CENTER);d.add(h.column,stamp,10);break;}
+                case 1: {TextView stamp=d.text(c.signature,12,d.muted,true);stamp.setGravity(Gravity.CENTER);
+                    stamp.setPadding(d.dp(12),d.dp(4),d.dp(12),d.dp(4));stamp.setBackground(d.shape(d.soft,20));
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=Gravity.CENTER_HORIZONTAL;lp.setMargins(0,d.dp(8),0,d.dp(10));h.column.addView(stamp,lp);break;}
                 case 2: {LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMargins(0,0,d.dp(20),d.dp(6));lp.gravity=Gravity.START;h.column.addView(bubble(c.entry),lp);break;}
                 case 3: d.add(h.column,d.button(c.signature,false,false,v->{if(detail)loadOlder();else{homeLimit=Math.min(200,homeLimit+30);changed();}}),8);break;
                 case 4: {ProgressBar p=new ProgressBar(host);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(d.dp(24),d.dp(24));lp.gravity=Gravity.CENTER_HORIZONTAL;lp.topMargin=d.dp(24);p.setContentDescription("Consultando archivo local");h.column.addView(p,lp);break;}
@@ -394,11 +406,11 @@ final class ConversationScreen {
         displayCells(next,false);
     }
     private View homeRow(JSONObject r){
-            LinearLayout row=d.row();d.pad(row,10);row.setBackground(d.ripple(d.surface,14));
-            row.addView(initial(title(r)),d.dp(42),d.dp(42));
+            LinearLayout row=d.row();row.setPadding(d.dp(11),d.dp(11),d.dp(12),d.dp(11));row.setMinimumHeight(d.dp(76));row.setBackground(d.ripple(d.surface,16));
+            row.addView(initial(title(r)),d.dp(52),d.dp(52));
             LinearLayout text=d.col();text.setPadding(d.dp(12),0,d.dp(8),0);
-            TextView name=d.text(title(r),17,d.ink,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);text.addView(name);
-            TextView preview=d.text(r.optString("body"),13,d.muted,false);preview.setMaxLines(1);preview.setEllipsize(TextUtils.TruncateAt.END);text.addView(preview);
+            TextView name=d.text(title(r),19,d.ink,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);text.addView(name);
+            TextView preview=d.text(r.optString("body"),16,d.ink,false);preview.setMaxLines(1);preview.setEllipsize(TextUtils.TruncateAt.END);text.addView(preview);
             row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
             row.addView(d.text(previewTime(r.optLong("at")),12,d.muted,false));row.setOnClickListener(v->select(r));row.setOnLongClickListener(v->{deleteChat(r);return true;});row.setFocusable(true);return row;
     }
@@ -453,10 +465,19 @@ final class ConversationScreen {
         }
         displayCells(next,true);olderLoading=false;
     }
+    static boolean plainMediaNotice(String body){
+        String clean=body.replaceAll("^[^\\p{L}\\p{N}]+","").trim();
+        return clean.matches("(?iu)^envi[óo] un(?:a)? (foto|imagen|sticker|gif|video|vídeo|mensaje de voz|audio)[.!]?(?:\\s*\\(\\d{1,2}:\\d{2}\\))?$");
+    }
     private View bubble(Entry e){
         JSONObject r=e.r;
             boolean reportedDelete=DeletionEvidence.reported(r);
-            LinearLayout bubble=d.col();d.pad(bubble,10);bubble.setBackground(d.shape(e.confirmedDelete?d.dangerSoft:reportedDelete||e.confirmedEdit||!e.older.isEmpty()?d.orangeSoft:d.surface,14));
+            boolean edited=e.confirmedEdit||!e.older.isEmpty();
+            LinearLayout bubble=d.col();d.pad(bubble,10);
+            boolean mediaOnly=!e.confirmedDelete&&!reportedDelete&&!edited&&!e.files.isEmpty()&&plainMediaNotice(r.optString("body"));
+            bubble.setBackground(e.confirmedDelete?d.edge(d.dangerSoft,14,d.danger):
+                reportedDelete||edited?d.edge(d.orangeSoft,14,d.orange):d.shape(mediaOnly?android.graphics.Color.TRANSPARENT:d.surface,14));
+            if(mediaOnly)bubble.setPadding(0,0,0,0);
             String sender=r.optString("sender");if(!sender.isEmpty()&&!sender.equals(topic))d.add(bubble,d.text(sender,13,d.accent,true),4);
             if(!e.older.isEmpty()){
                 eventTitle(bubble,R.drawable.mb_edit,d.orange,e.confirmedEdit?"Mensaje Editado":reportedDelete?"Versiones conservadas":"Posible mensaje editado");
@@ -471,11 +492,20 @@ final class ConversationScreen {
             else if(History.UPDATE.equals(r.optString("kind")))eventTitle(bubble,R.drawable.mb_edit,d.orange,"Aviso actualizado");
             if(e.confirmedDelete)eventTitle(bubble,R.drawable.mb_trash,d.danger,"Mensaje Eliminado");
             else if(reportedDelete)eventTitle(bubble,R.drawable.mb_trash,d.orange,"Posible mensaje eliminado");
-            if(!r.optString("body").isEmpty()){
+            if(!r.optString("body").isEmpty()&&!mediaOnly){
                 TextView message=d.text(r.optString("body"),15,d.ink,false);
                 message.setMaxWidth(Math.max(d.dp(120),host.getResources().getDisplayMetrics().widthPixels-d.dp(80)));d.add(bubble,message,4);
             }
-            for(Map.Entry<Media.Item,Boolean> link:e.files.entrySet())addFile(bubble,link.getKey(),link.getValue(),e.inferredFiles.contains(link.getKey().hash));
+            LinearLayout pair=null;int count=0;
+            final boolean canPair=host.getResources().getDisplayMetrics().widthPixels>=d.dp(390);
+            for(Map.Entry<Media.Item,Boolean> link:e.files.entrySet()){
+                Media.Item item=link.getKey();
+                boolean tile=canPair&&(item.mime.startsWith("image/")||item.mime.startsWith("video/"))&&!item.mime.equals("image/webp");
+                if(tile){
+                    if(pair==null||count==2){pair=d.row();pair.setGravity(Gravity.TOP);bubble.addView(pair,-2,-2);count=0;}
+                    addFile(pair,item,link.getValue(),e.inferredFiles.contains(item.hash));count++;
+                }else{pair=null;count=0;addFile(bubble,item,link.getValue(),e.inferredFiles.contains(item.hash));}
+            }
             TextView timestamp=d.text(time(r.optLong("at")),11,d.muted,false);timestamp.setGravity(Gravity.END);bubble.addView(timestamp);
             bubble.setOnLongClickListener(v->{
                 new AlertDialog.Builder(host).setItems(new String[]{"Asociar copia de un archivo","Eliminar esta copia local"},(dialog,n)->{
@@ -498,16 +528,18 @@ final class ConversationScreen {
         LinearLayout row=d.row();row.addView(d.icon(resource,color),d.dp(20),d.dp(20));
         TextView label=d.text(title,15,color,true);label.setPadding(d.dp(7),0,0,0);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));d.add(bubble,row,6);
     }
-    static int mediaWidth(String mime){return "image/webp".equals(mime)?96:160;}
-    static int mediaHeight(String mime){return "image/webp".equals(mime)?96:mime.startsWith("video/")?100:140;}
+    static int mediaWidth(String mime){return "image/webp".equals(mime)?96:152;}
+    static int mediaHeight(String mime){return "image/webp".equals(mime)?96:116;}
     private void addFile(LinearLayout bubble,Media.Item item,boolean manual,boolean inferred){
-        LinearLayout file=d.col();d.pad(file,5);file.setBackground(d.ripple(d.soft,10));
+        LinearLayout file=d.col();d.pad(file,0);file.setBackground(d.ripple(d.surface,12));
         boolean visual=item.mime.startsWith("image/")||item.mime.startsWith("video/");
         boolean sticker=item.mime.equals("image/webp");
         if(visual){
             FrameLayout frame=new FrameLayout(host);
             ImageView picture=d.icon(item.mime.startsWith("video/")?R.drawable.mb_video:R.drawable.mb_image,d.accent);
-            picture.setScaleType(ImageView.ScaleType.FIT_CENTER);picture.setBackground(d.shape(d.surface,9));picture.setClipToOutline(true);
+            picture.setScaleType(sticker?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
+            picture.setBackground(d.shape(sticker?android.graphics.Color.TRANSPARENT:d.soft,10));picture.setClipToOutline(!sticker);
+            if(sticker)file.setBackground(d.ripple(android.graphics.Color.TRANSPARENT,12));
             frame.addView(picture,new FrameLayout.LayoutParams(-1,-1));
             file.addView(frame,d.dp(mediaWidth(item.mime)),d.dp(mediaHeight(item.mime)));
             Bitmap ready=thumbs.get(item.hash);
@@ -519,28 +551,38 @@ final class ConversationScreen {
                 });
             }
             if(item.mime.startsWith("video/")){
-                TextView play=d.text("▶",17,d.ink,true);play.setGravity(Gravity.CENTER);play.setBackground(d.shape(d.soft,24));
+                TextView play=d.text("▶",18,0xffffffff,true);play.setGravity(Gravity.CENTER);play.setBackground(d.shape(0xaa211b18,24));
                 frame.addView(play,new FrameLayout.LayoutParams(d.dp(34),d.dp(34),Gravity.CENTER));
             }
         }else{
-            LinearLayout row=d.row();
+            LinearLayout row=d.row();d.pad(row,9);
             boolean isAudio=item.mime.startsWith("audio/");
-            ImageView icon=d.badge(isAudio?R.drawable.mb_audio:R.drawable.mb_file,d.accent,d.surface);
-            row.addView(icon,d.dp(36),d.dp(36));
-            LinearLayout info=d.col();info.setPadding(d.dp(8),0,0,0);
-            TextView name=d.text(isAudio?"Reproducir audio":item.name,13,d.ink,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);info.addView(name);
-            info.addView(d.text(android.text.format.Formatter.formatFileSize(host,item.size),11,d.muted,false));
-            row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
-            file.addView(row,d.dp(208),-2);
+            if(isAudio){
+                TextView play=d.text("▶",19,d.onAccent,true);play.setGravity(Gravity.CENTER);play.setBackground(d.ripple(d.accent,30));row.addView(play,d.dp(46),d.dp(46));play.setFocusable(true);
+                LinearLayout player=d.col();player.setPadding(d.dp(6),0,0,0);
+                SeekBar progress=new SeekBar(host);progress.setProgressTintList(android.content.res.ColorStateList.valueOf(d.accent));progress.setThumbTintList(android.content.res.ColorStateList.valueOf(d.accent));progress.setContentDescription("Progreso del audio");player.addView(progress,-1,d.dp(30));
+                TextView duration=d.text("Audio",12,d.muted,false);player.addView(duration);
+                row.addView(player,new LinearLayout.LayoutParams(0,-2,1));
+                audio.bind(row,item,play,duration,progress,()->mediaView.open(item));
+            }else{
+                ImageView icon=d.badge(R.drawable.mb_file,d.accent,d.soft);
+                row.addView(icon,d.dp(42),d.dp(42));
+                LinearLayout info=d.col();info.setPadding(d.dp(8),0,0,0);
+                TextView name=d.text(item.name,14,d.ink,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);info.addView(name);
+                info.addView(d.text(android.text.format.Formatter.formatFileSize(host,item.size),12,d.muted,false));
+                row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
+                row.addView(d.icon(R.drawable.mb_chevron,d.accent),d.dp(20),d.dp(20));
+            }
+            file.addView(row,d.dp(238),-2);
         }
-        if(visual&&!sticker){
+        if(visual&&!sticker&&(manual||inferred)){
             TextView name=d.text(item.name,11,d.muted,false);name.setMaxWidth(d.dp(160));name.setSingleLine(true);name.setEllipsize(TextUtils.TruncateAt.END);file.addView(name);
         }
         if(inferred||manual||item.name.equals("Vista previa del aviso.png")){
             TextView source=d.text(manual?"Asociada por ti":inferred?"Coincidencia por nombre":"Vista previa",10,d.muted,false);source.setMaxWidth(d.dp(160));file.addView(source);
         }
         file.setOnClickListener(v->mediaView.open(item));file.setFocusable(true);file.setContentDescription("Abrir "+item.name);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.bottomMargin=d.dp(4);bubble.addView(file,lp);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.bottomMargin=d.dp(5);lp.rightMargin=d.dp(5);bubble.addView(file,lp);
     }
     private void chooseCopy(JSONObject record){
         final String id=record.optString("id"),kind=MediaMatch.type(record.optString("body"));

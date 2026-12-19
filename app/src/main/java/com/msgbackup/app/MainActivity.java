@@ -26,7 +26,7 @@ public final class MainActivity extends Activity {
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         public void run() {
-            if (liveStatus != null) liveStatus.setText(History.status(MainActivity.this));
+            if (liveStatus != null) updateCaptureStatus(liveStatus);
             clock.postDelayed(this, 2000);
         }
     };
@@ -152,7 +152,12 @@ public final class MainActivity extends Activity {
         }
     }
     void showSettings(){display("Fuentes");}
-    void setCaptureStatus(TextView status){liveStatus=status;}
+    void setCaptureStatus(TextView status){liveStatus=status;updateCaptureStatus(status);}
+    void updateCaptureStatus(TextView target){
+        String state=History.status(this);target.setText(state);
+        GradientDrawable dot=surface(state.equals("Captura activa")?(night?0xff75d99a:0xff267b48):design.muted,12);
+        dot.setBounds(0,0,dp(10),dp(10));target.setCompoundDrawables(dot,null,null,null);target.setCompoundDrawablePadding(dp(8));
+    }
     private void applyScreenshotSetting(){
         if(getSharedPreferences("interface",0).getBoolean("screenshots",false))
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -166,21 +171,25 @@ public final class MainActivity extends Activity {
         root=column();root.setBackgroundColor(paper);setContentView(root);
         if(transition){root.setAlpha(.93f);root.animate().alpha(1f).setDuration(160).start();}
         LinearLayout bar=design.row();
-        bar.setPadding(dp(18),dp(10),dp(18),dp(10));
-        bar.addView(design.badge(R.drawable.mb_archive,accent,design.soft),dp(42),dp(42));
-        TextView brand=label("MsgBackup",22,ink,true);
+        bar.setPadding(dp(18),dp(12),dp(12),dp(10));
+        bar.addView(design.icon(R.drawable.mb_archive,accent),dp(42),dp(42));
+        TextView brand=design.text("MsgBackup",30,ink,true);
         brand.setPadding(dp(12),0,0,0);
         bar.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
-        ImageView backupIcon=design.icon(R.drawable.mb_backup,accent);
+        ImageView backupIcon=design.icon(R.drawable.mb_more,ink);
         FrameLayout target=new FrameLayout(this);
-        target.setBackground(design.ripple(design.soft,14));
+        target.setBackground(design.ripple(paper,24));
         target.addView(backupIcon,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
-        target.setContentDescription("Respaldos");target.setFocusable(true);
-        target.setOnClickListener(v->display("Respaldos"));
-        bar.addView(target,dp(48),dp(48));if(!page.equals("Inicio")||!chats.isDetail())root.addView(bar);
+        target.setContentDescription("Más opciones");target.setFocusable(true);
+        target.setOnClickListener(v->{
+            PopupMenu menu=new PopupMenu(this,v);menu.getMenu().add("Ajustes");menu.getMenu().add("Respaldos");menu.getMenu().add("Diagnóstico");
+            menu.setOnMenuItemClickListener(item->{String action=item.getTitle().toString();
+                if(action.equals("Diagnóstico"))CaptureDiagnostics.show(this);else display(action.equals("Ajustes")?"Privacidad":"Respaldos");return true;});menu.show();
+        });
+        bar.addView(target,dp(48),dp(48));if(page.equals("Inicio")&&!chats.isDetail())root.addView(bar);
         if(!page.equals("Inicio")){
-            TextView heading=label(page.equals("Privacidad")?"Ajustes":page.equals("Fuentes")?"Captura y privacidad":page,27,ink,true);
-            heading.setPadding(dp(20),dp(4),dp(20),dp(8));root.addView(heading);
+            TextView heading=design.text(page.equals("Privacidad")?"Ajustes":page.equals("Fuentes")?"Captura y privacidad":page,30,ink,true);
+            heading.setPadding(dp(20),dp(18),dp(20),dp(12));root.addView(heading);
         }
         body=column();root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
         switch(page){
@@ -192,8 +201,11 @@ public final class MainActivity extends Activity {
                 HistoryScreen.privacy(this,c);break;}
             case "Privacidad":{
                 LinearLayout c=scroll();
-                LinearLayout appearance=design.card(c);design.section(appearance,"Apariencia");
-                LinearLayout modes=design.row();
+                LinearLayout appearance=design.card(c);
+                LinearLayout appearanceTitle=design.row();appearanceTitle.addView(design.icon(R.drawable.mb_moon,accent),dp(27),dp(27));
+                TextView appearanceLabel=design.text("Apariencia",21,ink,true);appearanceLabel.setPadding(dp(10),0,0,0);
+                appearanceTitle.addView(appearanceLabel);design.add(appearance,appearanceTitle,12);
+                LinearLayout modes=design.row();modes.setBackground(design.outline(paper,15));
                 String[] modeKeys={"system","light","dark"},modeNames={"Sistema","Claro","Oscuro"};
                 String activeMode=getSharedPreferences("interface",0).getString("appearance","system");
                 for(int j=0;j<modeKeys.length;j++){
@@ -201,21 +213,29 @@ public final class MainActivity extends Activity {
                     Button option=design.button(modeNames[j],key.equals(activeMode),false,v->{
                         if(!key.equals(activeMode)){getSharedPreferences("interface",0).edit().putString("appearance",key).apply();recreate();}
                     });
-                    option.setSelected(key.equals(activeMode));option.setTextSize(12);
+                    option.setSelected(key.equals(activeMode));option.setTextSize(13);option.setMinHeight(dp(70));option.setMinimumHeight(dp(70));
+                    android.graphics.drawable.Drawable modeIcon=getDrawable(new int[]{R.drawable.mb_auto,R.drawable.mb_sun,R.drawable.mb_moon}[j]).mutate();
+                    modeIcon.setTint(key.equals(activeMode)?design.onAccent:accent);modeIcon.setBounds(0,0,dp(24),dp(24));
+                    option.setCompoundDrawables(null,modeIcon,null,null);option.setCompoundDrawablePadding(dp(6));
+                    if(!key.equals(activeMode))option.setBackground(design.ripple(paper,12));
                     LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(dp(2),0,dp(2),0);
                     modes.addView(option,lp);
                 }appearance.addView(modes);
-                settingsRow(c,R.drawable.mb_folder,"Almacenamiento",new StoragePolicy(this).summary(),"Almacenamiento");
-                settingsRow(c,R.drawable.mb_image,"Multimedia automática",AutoMedia.status(this),"Multimedia");
-                settingsRow(c,R.drawable.mb_shield,"Captura y privacidad","Permisos, fuentes, exclusiones y retención","Fuentes");
+                LinearLayout storagePanel=design.card(c);
+                settingsRow(storagePanel,R.drawable.mb_storage,"Espacio del dispositivo",deviceStorageLabel(),"Almacenamiento");
+                storageMeter(storagePanel);
+                LinearLayout group=design.card(c);group.setPadding(0,dp(3),0,dp(3));
+                settingsRow(group,R.drawable.mb_shield,"Captura y privacidad","Permisos, fuentes y retención","Fuentes");separator(group);
+                settingsRow(group,R.drawable.mb_image,"Multimedia automática",AutoMedia.status(this),"Multimedia");separator(group);
+                settingsRow(group,R.drawable.mb_backup,"Respaldos","Exportar y restaurar copias cifradas","Respaldos");separator(group);
+                settingsRow(group,R.drawable.mb_activity,"Diagnóstico","Estado de captura y rendimiento","Diagnóstico");
                 if(Build.VERSION.SDK_INT>=28&&getSystemService(ActivityManager.class).isBackgroundRestricted())
                     design.note(c,"Android ha restringido la actividad en segundo plano.");
                 design.add(c,design.button("Ajustes de batería y actividad",false,false,v->{
                     startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         android.net.Uri.parse("package:"+getPackageName())));
                 }),8);
-                settingsRow(c,R.drawable.mb_folder,"Biblioteca de archivos","Tus copias guardadas","Archivos");
-                settingsRow(c,R.drawable.mb_backup,"Respaldos","Exportar y restaurar copias cifradas","Respaldos");
+
                 LinearLayout features=design.card(c);design.section(features,"Privacidad del dispositivo");
                 Switch ss=new Switch(this);ss.setText("Permitir capturas de pantalla");pad(ss,12);
                 ss.setChecked(getSharedPreferences("interface",0).getBoolean("screenshots",false));features.addView(ss);
@@ -296,17 +316,19 @@ public final class MainActivity extends Activity {
             default:body.addView(chats.view(),-1,-1);
         }
         LinearLayout nav = new LinearLayout(this);
-        nav.setBackgroundColor(card);
+        nav.setBackgroundColor(paper);
         nav.setPadding(dp(4), dp(3), dp(4), dp(3));
 
-        if(!page.equals("Inicio")||!chats.isDetail())root.addView(nav);
+        if(!page.equals("Inicio")||!chats.isDetail()){
+            View divider=new View(this);divider.setBackgroundColor(design.line);root.addView(divider,-1,dp(1));root.addView(nav);
+        }
 
         String[] labels = {
             "Inicio", "Archivos", "Estados", "Privacidad"
         };
 
         int[] icons = {
-            R.drawable.mb_chat, R.drawable.mb_folder, R.drawable.mb_image, R.drawable.mb_shield
+            R.drawable.mb_chat, R.drawable.mb_folder, R.drawable.mb_status, R.drawable.mb_settings
         };
         for (int i = 0; i < labels.length; i++) {
 
@@ -323,17 +345,17 @@ public final class MainActivity extends Activity {
 
             ImageView icon = new ImageView(this);
             icon.setImageResource(icons[i]);
-            icon.setColorFilter(selected ? accent : muted);
+            icon.setColorFilter(selected ? design.onAccent : ink);
 
             FrameLayout marker=new FrameLayout(this);
-            marker.setBackground(surface(selected?design.soft:card,14));
+            marker.setBackground(surface(selected?accent:paper,22));
             marker.addView(icon,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
-            tab.addView(marker,dp(48),dp(32));
+            tab.addView(marker,dp(62),dp(34));
 
             TextView caption = label(
                 destination.equals("Inicio")?"Chats":destination.equals("Privacidad")?"Ajustes":destination,
-                11,
-                selected ? accent : muted,
+                12,
+                selected ? ink : muted,
                 selected
             );
 
@@ -349,12 +371,32 @@ public final class MainActivity extends Activity {
         }
     }
     private void settingsRow(LinearLayout parent,int icon,String title,String description,String dest){
-        LinearLayout row=design.row();pad(row,12);row.setBackground(design.ripple(card,14));
-        row.addView(design.badge(icon,accent,design.soft),dp(42),dp(42));
+        LinearLayout row=design.row();pad(row,13);row.setMinimumHeight(dp(70));row.setBackground(design.ripple(card,12));
+        row.addView(design.icon(icon,accent),dp(30),dp(30));
         LinearLayout texts=design.col();texts.setPadding(dp(12),0,dp(8),0);
-        texts.addView(label(title,17,ink,true));texts.addView(label(description,13,muted,false));
+        texts.addView(design.text(title,18,ink,true));texts.addView(label(description,13,muted,false));
         row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));row.addView(design.icon(R.drawable.mb_chevron,muted),dp(22),dp(22));
-        row.setOnClickListener(v->display(dest));row.setFocusable(true);design.add(parent,row,8);
+        row.setOnClickListener(v->{if(dest.equals("Diagnóstico"))CaptureDiagnostics.show(this);else display(dest);});row.setFocusable(true);design.add(parent,row,0);
+    }
+    private void separator(LinearLayout group){
+        View line=new View(this);line.setBackgroundColor(design.line);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(1));lp.leftMargin=dp(16);lp.rightMargin=dp(16);group.addView(line,lp);
+    }
+    private String deviceStorageLabel(){
+        long total=getFilesDir().getTotalSpace(),free=getFilesDir().getFreeSpace();
+        if(total<=0)return "Espacio no disponible";
+        return android.text.format.Formatter.formatFileSize(this,total-Math.min(total,free))+" de "+android.text.format.Formatter.formatFileSize(this,total)+" usados";
+    }
+    private void storageMeter(LinearLayout panel){
+        long total=getFilesDir().getTotalSpace(),free=getFilesDir().getFreeSpace();if(total<=0)return;
+        int used=(int)Math.max(0,Math.min(100,Math.round(100d*(total-Math.min(total,free))/total)));
+        LinearLayout row=design.row();ProgressBar meter=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        meter.setMax(100);meter.setProgress(used);
+        meter.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));
+        meter.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(design.line));
+        meter.setContentDescription("Espacio del dispositivo usado");
+        row.addView(meter,new LinearLayout.LayoutParams(0,dp(12),1));
+        TextView percent=design.text(used+" %",12,ink,true);percent.setPadding(dp(10),0,0,0);row.addView(percent);design.add(panel,row,2);
     }
     @Override public void onBackPressed(){
         if(!locked()&&page.equals("Inicio")&&chats.isDetail())chats.home();

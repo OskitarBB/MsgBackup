@@ -42,9 +42,9 @@ public final class MediaScreen {
         this.statuses=statuses;
         Design d=new Design(activity);
         LinearLayout root=d.col();root.setPadding(dp(16),dp(4),dp(16),dp(8));
-        if(!statuses)d.note(root,"Copias locales de tus archivos.");
+        
         d.add(root,d.button(statuses?"+ Importar estado":"+ Importar archivos",true,false,v->pick(statuses)),12);
-        EditText input=d.field("Buscar por nombre",search,true);d.add(root,input,8);
+        EditText input=d.search("Buscar por nombre",search);d.add(root,input,8);
         String[] choices=statuses?Arrays.copyOf(FILTERS,4):FILTERS;
         Spinner types=d.spinner(choices,Math.max(0,Arrays.asList(choices).indexOf(filter)));
         types.setContentDescription("Filtrar archivos");
@@ -205,10 +205,10 @@ public final class MediaScreen {
         if(i.mime.startsWith("image/")){
             Design d=new Design(activity);
             Dialog dialog=new Dialog(activity,android.R.style.Theme_Material_NoActionBar);
-            LinearLayout viewer=d.col();viewer.setBackgroundColor(0xff10131b);
+            LinearLayout viewer=d.col();viewer.setBackgroundColor(0xff211b18);
             LinearLayout controls=d.row();d.pad(controls,8);
             Button close=d.button("Cerrar",false,false,v->dialog.dismiss());controls.addView(close,-2,-2);
-            TextView title=d.text(i.name,14,0xfff1f3fc,true);title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);
+            TextView title=d.text(i.name,14,0xfff8efe5,true);title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);
             controls.addView(title,new LinearLayout.LayoutParams(0,-2,1));
             Button share=d.button("Compartir",false,false,v->external(i,true));controls.addView(share,-2,-2);
             viewer.addView(controls);
