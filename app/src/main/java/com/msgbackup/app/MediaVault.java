@@ -14,7 +14,7 @@ import javax.crypto.spec.SecretKeySpec;
  * Every frame authenticates its position and length; the empty final frame is mandatory. */
 final class MediaVault {
     static final int MAGIC=0x4d564b31, FRAME=65536, WRAPPED=60;
-    static final long MAX=256L<<20;
+    static final long MAX=StoragePolicy.FORMAT_MAX;
     private MediaVault(){}
     static final class Result {
         final String hash; final long size;
@@ -31,7 +31,13 @@ final class MediaVault {
         cipher.updateAAD(ByteBuffer.allocate(12).putInt(MAGIC).putInt(seq).putInt(len).array());
         return cipher.doFinal(bytes,0,count);
     }
+    interface Limit {void check(long total)throws IOException;}
     static Result write(Context c,InputStream in,File target)throws Exception{
+        return write(c,in,target,total->{});
+    }
+    static Result write(Context c,InputStream in,File target,Limit limit)throws Exception{
+        StoragePolicy policy=new StoragePolicy(c);
+        policy.requireSpace(target.getParentFile(),64);
         if(in==null)throw new IOException("Documento inaccesible");
         byte[] raw=new byte[32];new SecureRandom().nextBytes(raw);
         SecretKeySpec secret=new SecretKeySpec(raw,"AES");
@@ -43,14 +49,15 @@ final class MediaVault {
             while(true){
                 int len=0;
                 while(len<FRAME){int n=in.read(buf,len,FRAME-len);if(n<0)break;if(n==0)throw new IOException("Lectura interrumpida");len+=n;}
-                total+=len;if(total>MAX)throw new IOException("Archivo demasiado grande");
+                total+=len;if(total>MAX)throw new StoragePolicy.Limited("Archivo supera el formato local");
+                limit.check(total);policy.requireSpace(target.getParentFile(),len+20L);
                 digest.update(buf,0,len);out.writeInt(len);out.write(frame(cipher,Cipher.ENCRYPT_MODE,secret,seq++,len,buf,len));
                 if(len==0)break;
             }
             String hash=hex(digest.digest());
             byte[] wrapped=Vault.seal(c,raw,"media-key:"+hash);
             if(wrapped.length!=WRAPPED)throw new IOException("Clave incompatible");
-            out.seek(4);out.write(wrapped);out.getFD().sync();
+            limit.check(total);out.seek(4);out.write(wrapped);out.getFD().sync();
             return new Result(hash,total);
         }finally{Arrays.fill(raw,(byte)0);}
     }

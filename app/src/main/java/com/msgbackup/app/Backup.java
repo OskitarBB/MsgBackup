@@ -10,7 +10,7 @@ import java.util.UUID;
 
 final class Backup {
     static final int MANIFEST_MAX = 8 << 20;
-    static final long FILE_MAX = 256L << 20;
+    static final long FILE_MAX = BackupCipher.MAX;
     static final int RECORD_MAX = 5000;
     static final int FILE_COUNT_MAX = 1000;
 
@@ -68,7 +68,8 @@ final class Backup {
         if (manifest.length > MANIFEST_MAX || total + manifest.length + 4 > BackupCipher.MAX)
             throw new IOException("Selección demasiado grande");
         File payload = new File(dir, "payload");
-        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(payload)))) {
+        StoragePolicy policy=new StoragePolicy(c);policy.requireSpace(dir,total+manifest.length+4L);
+        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(policy.guarded(new FileOutputStream(payload),dir)))) {
             out.writeInt(manifest.length);
             out.write(manifest);
             for (int i = 0; i < files.length(); i++) {
@@ -113,6 +114,7 @@ final class Backup {
                 JSONObject meta = files.getJSONObject(i);
                 String hash = meta.getString("sha256");
                 long length=meta.getLong("size");
+                StoragePolicy policy=new StoragePolicy(c);policy.requireSpace(dir,StoragePolicy.encryptedBytes(length));
                 MediaVault.Result result=MediaVault.write(c,new Bounded(in,length),new File(dir,hash));
                 if(result.size!=length||!result.hash.equals(hash))throw new IOException("Huella inválida");
             }

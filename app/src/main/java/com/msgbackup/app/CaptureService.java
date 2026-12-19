@@ -19,6 +19,8 @@ public final class CaptureService extends NotificationListenerService implements
     private static final int INDICATOR=43;
     private HandlerThread worker;
     private Handler handler;
+    private final java.util.concurrent.ThreadPoolExecutor attachments=new java.util.concurrent.ThreadPoolExecutor(1,1,0L,
+        java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.ArrayBlockingQueue<>(32),new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
     private volatile int generation;
     private long lastPruneElapsed=-60000L;
     private final LinkedHashMap<String,Stream> streams=new LinkedHashMap<String,Stream>(32,.75f,true) {
@@ -61,7 +63,7 @@ public final class CaptureService extends NotificationListenerService implements
     @Override public void onDestroy() {
         connected=false; generation++; AutoMedia.stop();
         History.prefs(this).unregisterOnSharedPreferenceChangeListener(this);
-        handler.removeCallbacksAndMessages(null); worker.quitSafely();
+        handler.removeCallbacksAndMessages(null); worker.quitSafely();attachments.shutdownNow();
         getSystemService(NotificationManager.class).cancel(INDICATOR);
         super.onDestroy();
     }
@@ -124,6 +126,13 @@ public final class CaptureService extends NotificationListenerService implements
         })&&!remove)CaptureDiagnostics.add(this,"queued");
     }
     private void captureAttachment(String pkg,String topic,String sender,String id,Uri uri,String mime){
+        if(uri==null)return;
+        final int epoch=generation;
+        try{attachments.execute(()->{
+            if(connected&&epoch==generation)copyAttachment(pkg,topic,sender,id,uri,mime,epoch);
+        });}catch(java.util.concurrent.RejectedExecutionException e){CaptureDiagnostics.add(this,"mediaError");}
+    }
+    private void copyAttachment(String pkg,String topic,String sender,String id,Uri uri,String mime,int epoch){
         // Only a URI explicitly published as message data, owned by the selected source,
         // and already readable under normal Android access checks. Never scan storage.
         if(uri==null||!History.contains(this,id)||!History.captureAllowed(this,pkg)||!visible(this)||History.excluded(this,topic,sender))return;
@@ -139,7 +148,9 @@ public final class CaptureService extends NotificationListenerService implements
             if(!mime.matches("(?i)[a-z0-9.+_-]+/[a-z0-9.+_-]+")){CaptureDiagnostics.add(this,"mediaDenied");return;}
             String name="Adjunto";
             try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
-                String hash=new Media(this).importStream(in,name,mime,false,System.currentTimeMillis(),false);
+                String hash=new Media(this).importStream(in,name,mime,false,System.currentTimeMillis(),false,
+                    ()->connected&&epoch==generation&&History.captureAllowed(this,pkg)&&visible(this)&&!History.excluded(this,topic,sender)
+                        &&History.contains(this,id)&&History.prefs(this).getBoolean("capture_media",false));
                 if(History.captureAllowed(this,pkg)&&History.prefs(this).getBoolean("capture_media",false)&&History.contains(this,id))
                     {ChatLinks.add(this,id,hash,false);CaptureDiagnostics.add(this,"mediaSaved");}
             }

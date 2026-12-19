@@ -22,7 +22,7 @@ final class AutoMedia {
     private static final String ROOT="primary:Android/media/com.whatsapp/WhatsApp/Media";
     private static final String BUSINESS_ROOT="primary:Android/media/com.whatsapp.w4b/WhatsApp Business/Media";
     private static final Set<String> FOLDERS=new HashSet<>(Arrays.asList("Images","Video","Audio","Voice Notes","Documents","Animated Gifs","Stickers"));
-    private static final long MAX=256L*1024*1024, FREE=128L*1024*1024;
+    private static final long BATCH_BYTES=256L*1024*1024;
     private static final ScheduledThreadPoolExecutor WORK=new ScheduledThreadPoolExecutor(1,r->{
         Thread t=new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);r.run();},"MsgBackup-media-sync");t.setDaemon(true);return t;});
     private static ScheduledFuture<?> pending,periodic;
@@ -217,7 +217,7 @@ final class AutoMedia {
                 if(Document.MIME_TYPE_DIR.equals(f.mime)){
                     if(root&&pkgFor(f.id)!=null)list(c,tree,f.id,since,now,files,seen,false,epoch);
                     else if(parent.endsWith(" Voice Notes")&&f.name.matches("[0-9]{6,8}"))list(c,tree,f.id,since,now,files,seen,false,epoch);
-                }else if(supported(f.name)&&f.size>0&&f.size<=MAX&&f.modified>=since&&f.modified<=now-8000L){
+                }else if(supported(f.name)&&f.size>0&&f.size<=StoragePolicy.FORMAT_MAX&&f.modified>=since&&f.modified<=now-8000L){
                     if(!seen.contains(f.key())&&files.size()<3000)files.add(f);
                 }
             }
@@ -259,7 +259,7 @@ final class AutoMedia {
             String relative=f.getPath().substring(root.getPath().length()+1);
             if(!allowedRelative(relative))continue;
             FileInfo info=new FileInfo(root,f,rootId,arrivals.getOrDefault(f.getPath(),0L));
-            if(info.size>0&&info.size<=MAX&&info.arrival>=since&&info.arrival<=now&&!seen.contains(info.key())){
+            if(info.size>0&&info.size<=StoragePolicy.FORMAT_MAX&&info.arrival>=since&&info.arrival<=now&&!seen.contains(info.key())){
                 if(info.modified<=now-2000L)files.add(info);
                 else schedule(c,3);
             }
@@ -279,7 +279,7 @@ final class AutoMedia {
             if(!f.isFile()||!canonical(f))continue;
             FileInfo info=new FileInfo(root,f,id,event.getValue());
             if(seen.contains(info.key())){arrivals.remove(path,event.getValue());continue;}
-            if(info.size>0&&info.size<=MAX&&info.arrival<=now){
+            if(info.size>0&&info.size<=StoragePolicy.FORMAT_MAX&&info.arrival<=now){
                 if(info.modified<=now-2000L)files.add(info);
                 else schedule(c,3);
             }
@@ -330,9 +330,12 @@ final class AutoMedia {
         for(FileInfo f:files)names.merge(f.name.toLowerCase(Locale.ROOT),1,Integer::sum);
         JSONArray rows=null;Media media=new Media(c);int processed=0;long bytes=0;
         for(FileInfo f:files){
-            if(!live(c,pkg,tree,epoch)||processed>=12||bytes>=MAX||seen.size()>=10000)break;
+            if(!live(c,pkg,tree,epoch)||processed>=12||bytes>=BATCH_BYTES||seen.size()>=10000)break;
             String key=f.key();if(seen.contains(key))continue;
-            if(c.getFilesDir().getUsableSpace()<FREE+f.size){CaptureDiagnostics.add(c,"autoLimit");break;}
+            try{
+                StoragePolicy policy=new StoragePolicy(c);
+                policy.checkFile(f.size);policy.requireSpace(c.getFilesDir(),StoragePolicy.encryptedBytes(f.size));
+            }catch(StoragePolicy.Limited e){CaptureDiagnostics.add(c,"autoLimit");continue;}
             processed++;bytes+=f.size;
             try{
                 if(!f.unchanged()||!live(c,pkg,tree,epoch))continue;
@@ -365,7 +368,8 @@ final class AutoMedia {
                     else CaptureDiagnostics.add(c,"autoPending");
                 }else CaptureDiagnostics.add(c,"autoPending");
                 LocalEvents.changed();
-            }catch(Exception e){if(live(c,pkg,tree,epoch))CaptureDiagnostics.add(c,"autoError");}
+            }catch(StoragePolicy.Limited e){CaptureDiagnostics.add(c,"autoLimit");}
+            catch(Exception e){if(live(c,pkg,tree,epoch))CaptureDiagnostics.add(c,"autoError");}
         }
         CaptureDiagnostics.add(c,"autoScan");
     }

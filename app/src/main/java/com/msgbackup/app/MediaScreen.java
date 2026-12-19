@@ -25,7 +25,7 @@ public final class MediaScreen {
     private final LruCache<String,Bitmap> thumbs=new LruCache<String,Bitmap>(4096){
         protected int sizeOf(String k,Bitmap b){return Math.max(1,b.getByteCount()/1024);}
     };
-    private boolean statuses,closed;
+    private boolean statuses;private volatile boolean closed;
     private String search="",filter="Todos";
     private TextView empty;
     private GridView list;
@@ -126,6 +126,8 @@ public final class MediaScreen {
     }
     Bitmap thumbnail(Media.Item i,int max){
         if(!i.mime.startsWith("video/"))return decode(i.hash,max);
+        // A large video must not create a full decrypted temporary copy just to draw a thumbnail.
+        if(i.size>64*StoragePolicy.MIB)return null;
         android.media.MediaMetadataRetriever r=new android.media.MediaMetadataRetriever();
         try{
             r.setDataSource(activity,MediaProvider.uri(activity,i.hash));
@@ -157,12 +159,30 @@ public final class MediaScreen {
         List<Uri> uris=new ArrayList<>(); ClipData clip=data.getClipData();
         if(clip!=null){for(int j=0;j<clip.getItemCount();j++)uris.add(clip.getItemAt(j).getUri());}
         else if(data.getData()!=null)uris.add(data.getData());
-        toast("Importando la selección…");
+        if(uris.isEmpty())return;
+        java.util.concurrent.atomic.AtomicBoolean canceled=new java.util.concurrent.atomic.AtomicBoolean();
+        ProgressDialog progress=new ProgressDialog(activity);
+        progress.setTitle("Guardando copias");progress.setMessage("Preparando…");progress.setIndeterminate(true);
+        progress.setCancelable(false);
+        progress.setButton(DialogInterface.BUTTON_NEGATIVE,"Cancelar",(d,w)->canceled.set(true));
+        progress.show();
         io.execute(()->{
-            int failed=0; for(Uri uri:uris){try{media.importUri(uri,request==PICK_STATUS);}catch(Exception e){failed++;}}
-            final int errors=failed;
-            activity.runOnUiThread(()->{if(!closed){refresh();toast(errors==0?"Selección guardada. Los duplicados comparten una copia.":
-                "Guardados o ya disponibles: "+(uris.size()-errors)+". Fallidos: "+errors+". Revisa el formato, el espacio libre y el límite de 256 MiB.");}});
+            int failed=0,done=0;String reason="";
+            for(Uri uri:uris){
+                if(canceled.get()||closed)break;
+                final int index=done+failed+1;long[] next={0};
+                try{
+                    media.importUri(uri,request==PICK_STATUS,()->!canceled.get()&&!closed,bytes->{
+                        long now=android.os.SystemClock.elapsedRealtime();
+                        if(now>=next[0]){next[0]=now+300;String amount=Formatter.formatFileSize(activity,bytes);
+                            activity.runOnUiThread(()->{if(!closed&&progress.isShowing())progress.setMessage("Archivo "+index+" de "+uris.size()+" · "+amount);});}
+                    });done++;
+                }catch(StoragePolicy.Limited e){failed++;reason=e.getMessage();}
+                catch(Exception e){if(!canceled.get())failed++;}
+            }
+            final String importSummary="Guardados o ya disponibles: "+done+". Fallidos: "+failed+(canceled.get()?". Operación cancelada.":".")
+                +(reason.isEmpty()?"":" "+reason+".");
+            activity.runOnUiThread(()->{if(progress.isShowing())progress.dismiss();if(!closed){refresh();toast(importSummary);}});
         });
     }
     private void details(Media.Item i){

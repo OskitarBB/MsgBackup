@@ -12,7 +12,7 @@ import java.security.*;
 import java.util.*;
 
 public final class Media {
-    private static final long MAX = 256L * 1024 * 1024;
+    private static final long MAX = MediaVault.MAX;
     private static final Object LOCK = new Object();
     private static final String TABLE = "items";
     private static final String[] COLS = {"sha256","name","mime","size","date","status","favorite"};
@@ -167,20 +167,24 @@ public final class Media {
         return mime!=null && mime.length()<=127 && mime.matches("[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*");
     }
     public String importUri(Uri uri,boolean status) throws Exception {
+        return importUri(uri,status,()->true,n->{});
+    }
+    String importUri(Uri uri,boolean status,java.util.function.BooleanSupplier permitted,java.util.function.LongConsumer progress) throws Exception {
         if(uri==null || !"content".equals(uri.getScheme()) || (ctx.getPackageName()+".files").equals(uri.getAuthority())) throw new IOException("Origen inválido");
         ContentResolver r=ctx.getContentResolver();
-        String name="Archivo";
-        try(Cursor c=r.query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
-            if(c!=null && c.moveToFirst()) name=c.getString(0);
+        String name="Archivo";long expected=-1;
+        try(Cursor c=r.query(uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)) {
+            if(c!=null && c.moveToFirst()){name=c.getString(0);if(c.getColumnCount()>1&&!c.isNull(1))expected=c.getLong(1);}
         }
         try(InputStream in=r.openInputStream(uri)) {
-            return importStream(in,name,r.getType(uri),status,System.currentTimeMillis(),false);
+            return importStream(in,name,r.getType(uri),status,System.currentTimeMillis(),false,permitted,expected,progress);
         }
     }
-    private static void copyEncrypted(File in,File out)throws IOException{
+    private void copyEncrypted(File in,File out)throws IOException{
+        StoragePolicy policy=new StoragePolicy(ctx);policy.requireSpace(out.getParentFile(),in.length());
         try(InputStream source=new FileInputStream(in);FileOutputStream sink=new FileOutputStream(out)){
             byte[] buffer=new byte[65536];int n;
-            while((n=source.read(buffer))!=-1)sink.write(buffer,0,n);
+            while((n=source.read(buffer))!=-1){policy.requireSpace(out.getParentFile(),n);sink.write(buffer,0,n);}
             sink.getFD().sync();
         }
     }
@@ -191,14 +195,33 @@ public final class Media {
         return importStream(in,name,mime,status,date,favorite,permitted,-1);
     }
     String importStream(InputStream in,String name,String mime,boolean status,long date,boolean favorite,java.util.function.BooleanSupplier permitted,long expectedSize) throws Exception {
+        return importStream(in,name,mime,status,date,favorite,permitted,expectedSize,n->{});
+    }
+    long storedBytes(){
+        try(Cursor c=db().rawQuery("SELECT COALESCE(SUM(size),0) FROM items",null)){c.moveToFirst();return c.getLong(0);}
+    }
+    private String importStream(InputStream in,String name,String mime,boolean status,long date,boolean favorite,java.util.function.BooleanSupplier permitted,long expectedSize,java.util.function.LongConsumer progress)throws Exception{
+        StoragePolicy policy=new StoragePolicy(ctx);
+        if(!permitted.getAsBoolean())throw new IOException("Importación cancelada");
+        if(expectedSize>=0){policy.checkFile(expectedSize);policy.requireSpace(dir(),StoragePolicy.encryptedBytes(expectedSize));}
         name=cleanName(name); mime=cleanMime(mime,name);
         if(status && !(mime.startsWith("image/")||mime.startsWith("video/"))) throw new IOException("Selecciona una imagen o un video");
         File tmp=File.createTempFile("vault-",".part",dir());
         try{
-            MediaVault.Result result=MediaVault.write(ctx,in,tmp);String hash=result.hash;
+            long[] nextCheck={0};
+            MediaVault.Result result=MediaVault.write(ctx,in,tmp,total->{
+                long now=android.os.SystemClock.elapsedRealtime();
+                if(now>=nextCheck[0]){
+                    if(!permitted.getAsBoolean())throw new IOException("Importación cancelada");
+                    nextCheck[0]=now+250;
+                }
+                policy.checkFile(total);progress.accept(total);
+            });String hash=result.hash;
             if(expectedSize>=0&&result.size!=expectedSize)throw new IOException("El tamaño del archivo cambió");
             synchronized(LOCK){
                 if(!permitted.getAsBoolean())throw new IOException("Importación cancelada");
+                policy.checkFile(result.size);
+                if(get(hash)==null)policy.checkQuota(storedBytes(),result.size);
                 ContentValues row=values(hash,name,mime,result.size,date,status,favorite);
                 List<File> created=new ArrayList<>();
                 try { install(row,tmp,created); } catch(Exception e) { for(File f:created) f.delete(); throw e; }
@@ -262,8 +285,11 @@ public final class Media {
                     File tmp=File.createTempFile("vault-",".part",media.dir());
                     try {
                         try(InputStream in=MediaVault.open(c,src,hash,size)){drain(in);}
-                        copyEncrypted(src,tmp);
-                        if(media.get(hash)==null) added++;
+                        if(media.get(hash)==null){
+                            StoragePolicy policy=new StoragePolicy(c);policy.checkFile(size);policy.checkQuota(media.storedBytes(),size);
+                            added++;
+                        }
+                        media.copyEncrypted(src,tmp);
                         media.install(media.values(hash,name,mime,size,date,status,j.getBoolean("favorite")),tmp,created);
                     } finally {tmp.delete();}
                 }

@@ -190,6 +190,11 @@ public final class MainActivity extends Activity {
                 }),8);
                 settingsRow(c,R.drawable.mb_folder,"Biblioteca de archivos","Tus copias guardadas","Archivos");
                 settingsRow(c,R.drawable.mb_backup,"Respaldos","Exportar y restaurar copias cifradas","Respaldos");
+                LinearLayout storage=design.card(c);design.section(storage,"Almacenamiento");
+                StoragePolicy policy=new StoragePolicy(this);
+                design.note(storage,policy.summary());
+                design.note(storage,"No se borran copias automáticamente. Los respaldos .mbk conservan su límite portátil de 512 MiB.");
+                design.add(storage,design.button("Configurar límites",false,false,v->policy.show(this,()->{AutoMedia.rescan(this);display("Privacidad");})),8);
                 LinearLayout features=design.card(c);design.section(features,"Preferencias de captura");
                 Switch a=new Switch(this);a.setText("Guardar adjuntos y vistas previas disponibles");pad(a,12);
                 a.setChecked(History.prefs(this).getBoolean("capture_media",false));features.addView(a);

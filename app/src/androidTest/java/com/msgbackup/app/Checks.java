@@ -98,6 +98,59 @@ public final class Checks extends Instrumentation {
 
         try {
 
+            check(StoragePolicy.fits(0,0,2*StoragePolicy.GIB),"Unlimited policy permits 2 GiB");
+            check(StoragePolicy.fits(256*StoragePolicy.MIB,0,256*StoragePolicy.MIB),"File limit inclusive");
+            check(!StoragePolicy.fits(256*StoragePolicy.MIB,0,256*StoragePolicy.MIB+1),"File limit overflow rejected");
+            check(!StoragePolicy.fits(StoragePolicy.GIB,StoragePolicy.GIB,1),"Full quota rejected");
+            check(!StoragePolicy.fits(Long.MAX_VALUE,Long.MAX_VALUE,1),"Quota arithmetic overflow avoided");
+            check(StoragePolicy.spaceFits(1024,512,512),"Reserve boundary allowed");
+            check(!StoragePolicy.spaceFits(1024,512,513),"Reserve cannot be crossed");
+            check(!StoragePolicy.spaceFits(0,512,0),"Low space rejected");
+            check(StoragePolicy.encryptedBytes(65536)==65536+64+40,"Frame overhead includes terminator");
+            check(StoragePolicy.encryptedBytes(2*StoragePolicy.GIB)>2*StoragePolicy.GIB&&MediaVault.MAX>2*StoragePolicy.GIB,"Large file format capacity");
+            android.content.SharedPreferences sp=c.getSharedPreferences("storage_policy",0);
+            java.util.Map<String,?> savedPolicy=sp.getAll();
+            try{
+                sp.edit().putLong("file",2).putLong("quota",0).putLong("reserve",0).commit();
+                boolean limited=false;
+                try{media.importStream(new ByteArrayInputStream(new byte[]{1,2,3}),"limit-test.txt","text/plain",false,0,false);}
+                catch(StoragePolicy.Limited e){limited=true;}
+                check(limited,"Streaming file rule enforced without declared size");
+                sp.edit().putLong("file",0).putLong("quota",1).commit();
+                boolean quotaLimited=false;
+                byte[] synthetic=UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8);
+                String extra=null;
+                try{extra=media.importStream(new ByteArrayInputStream(synthetic),"quota-test.txt","text/plain",false,0,false);}
+                catch(StoragePolicy.Limited e){quotaLimited=true;}
+                finally{if(extra!=null)media.delete(extra);}
+                check(quotaLimited,"New unique file cannot exceed library quota");
+                sp.edit().putLong("file",0).putLong("quota",0).commit();
+                File large=File.createTempFile("qa-large-",".enc",c.getCacheDir());
+                final long length=257*StoragePolicy.MIB;
+                try{
+                    InputStream generated=new InputStream(){
+                        long remaining=length;
+                        @Override public int read(){if(remaining==0)return -1;remaining--;return 42;}
+                        @Override public int read(byte[] b,int off,int len){
+                            if(len==0)return 0;if(remaining==0)return -1;
+                            int n=(int)Math.min(remaining,len);Arrays.fill(b,off,off+n,(byte)42);remaining-=n;return n;
+                        }
+                    };
+                    MediaVault.Result big=MediaVault.write(c,generated,large);
+                    long read=0;boolean valid=true;
+                    try(InputStream in=MediaVault.open(c,large,big.hash,big.size)){
+                        byte[] chunk=new byte[65536];int n;
+                        while((n=in.read(chunk))!=-1){read+=n;if(chunk[0]!=42||chunk[n-1]!=42)valid=false;}
+                    }
+                    check(big.size==length&&read==length&&valid,"257 MiB encrypted streaming round trip");
+                }finally{large.delete();}
+
+            }finally{
+                android.content.SharedPreferences.Editor restore=sp.edit().clear();
+                for(java.util.Map.Entry<String,?> entry:savedPolicy.entrySet())if(entry.getValue() instanceof Long)restore.putLong(entry.getKey(),(Long)entry.getValue());
+                restore.commit();
+            }
+
             CaptureDiagnostics.enable(c,false);CaptureDiagnostics.reset(c);
             CaptureDiagnostics.add(c,"saved");
             check(CaptureDiagnostics.count(c,"saved")==0,"Diagnostics disabled does not count");

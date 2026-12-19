@@ -31,12 +31,14 @@ public final class MediaProvider extends ContentProvider {
         try{
             Media.Item selected=item(uri);
             Context context=getContext();if(context==null)throw new IOException("Sin contexto");
+            StoragePolicy policy=new StoragePolicy(context);
+            policy.requireSpace(context.getCacheDir(),selected.size);
             temp=File.createTempFile("view-",".tmp",context.getCacheDir());
             descriptor=ParcelFileDescriptor.open(temp,ParcelFileDescriptor.MODE_READ_ONLY);
             try(InputStream in=media.openRead(selected.hash);OutputStream out=new FileOutputStream(temp)){
                 if(!temp.delete())throw new IOException("No se pudo desvincular el archivo temporal");
                 byte[] buffer=new byte[65536];int n;long total=0;
-                while((n=in.read(buffer))!=-1){out.write(buffer,0,n);total+=n;}
+                while((n=in.read(buffer))!=-1){policy.requireSpace(context.getCacheDir(),n);out.write(buffer,0,n);total+=n;}
                 if(total!=selected.size)throw new IOException("Tamaño incorrecto");
             }
             ParcelFileDescriptor result=descriptor;descriptor=null;return result;

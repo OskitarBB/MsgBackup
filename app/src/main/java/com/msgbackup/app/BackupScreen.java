@@ -178,7 +178,7 @@ final class BackupScreen {
                 } else {
                     File payload = new File(dir,"payload");
                     try (InputStream in = host.getContentResolver().openInputStream(uri);
-                         OutputStream out = new BufferedOutputStream(new FileOutputStream(payload))) {
+                         OutputStream out = new BufferedOutputStream(new StoragePolicy(host).guarded(new FileOutputStream(payload),dir))) {
                         if (in == null) throw new IOException();
                         BackupCipher.decrypt(in,out,pass);
                     }
