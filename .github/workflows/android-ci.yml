@@ -1,0 +1,85 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, development]
+    paths:
+      - 'app/**'
+      - 'fixture/**'
+      - 'tests/**'
+      - 'gradle/**'
+      - '*.gradle'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/android-ci.yml'
+  pull_request:
+    branches: [main, development]
+    paths:
+      - 'app/**'
+      - 'fixture/**'
+      - 'tests/**'
+      - 'gradle/**'
+      - '*.gradle'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/android-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verification:
+    name: Build, lint and backup checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Verify Android SDK
+        run: |
+          test -f "${ANDROID_HOME}/platforms/android-34/android.jar"
+          java -version
+          bash ./gradlew --version
+
+      - name: Verify encrypted backup format
+        run: |
+          mkdir -p build/host-checks
+          javac -encoding UTF-8 -d build/host-checks \
+            app/src/main/java/com/msgbackup/app/BackupCipher.java \
+            tests/host/com/msgbackup/app/BackupCipherChecks.java
+          java -cp build/host-checks com.msgbackup.app.BackupCipherChecks
+
+      - name: Compile and lint debug builds
+        run: |
+          bash ./gradlew --no-daemon --stacktrace \
+            :app:assembleDebug \
+            :app:assembleDebugAndroidTest \
+            :fixture:assembleDebug \
+            :app:lintDebug \
+            :fixture:lintDebug
+
+      - name: Verify generated packages
+        run: |
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          test -s app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          test -s fixture/build/outputs/apk/debug/fixture-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
